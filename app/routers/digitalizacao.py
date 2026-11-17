@@ -1,5 +1,6 @@
 import json
 import asyncio
+import logging
 from pathlib import Path
 from urllib.parse import quote
 from typing import Annotated
@@ -19,6 +20,9 @@ from app.services.datasheet_validation import validate_analysis
 from app.schemas.registration import RegistrationProduct
 from app.services.digitalization_storage import approve_draft, create_draft, finalize_draft, load_run, run_file, validate_sku, verify_package
 from app.services.registration_package import process_image
+from app.services.product_image_limits import validate_product_image_count
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(
@@ -70,7 +74,7 @@ async def extrair_especificacoes(
             detail="O datasheet do fornecedor deve ser um arquivo PDF.",
         )
 
-    pdf_bytes = await datasheet.read()
+    pdf_bytes = await datasheet.read(30 * 1024 * 1024 + 1)  # nunca carrega na memória mais que o limite
 
     if not pdf_bytes:
         raise HTTPException(
@@ -151,9 +155,8 @@ async def analisar_produto(
             if not content.startswith(b"%PDF-") or len(content) > 30 * 1024 * 1024:
                 raise ValueError("Datasheet original inválido ou acima de 30 MiB.")
             anexos[Path(datasheet.filename or "datasheet.pdf").name] = content
+        validate_product_image_count(len(imagens or []))
         for index, upload in enumerate(imagens or [], 1):
-            if index > 20:
-                raise ValueError("Limite de 20 fotos por produto.")
             raw = await upload.read(25 * 1024 * 1024 + 1)
             if len(raw) > 25 * 1024 * 1024:
                 raise ValueError("Foto acima de 25 MiB.")
@@ -317,9 +320,10 @@ async def gerar_datasheet(
             )
 
     except Exception as exc:
+        logger.exception("Falha ao gerar datasheet %s (%s)", codigo, empresa)
         raise HTTPException(
             status_code=500,
-            detail=f"Erro ao gerar o datasheet: {exc}",
+            detail="Erro ao gerar o datasheet. Os detalhes foram registrados no log do servidor.",
         ) from exc
 
     try:
@@ -332,7 +336,8 @@ async def gerar_datasheet(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=507, detail=f"Falha ao salvar o datasheet no armazenamento configurado: {exc}") from exc
+        logger.exception("Falha ao salvar datasheet %s", codigo)
+        raise HTTPException(status_code=507, detail="Falha ao salvar o datasheet no armazenamento configurado.") from exc
 
     filename = f"{codigo}_Datasheet.pdf"
 
@@ -454,5 +459,8 @@ async def finalize_digitization(
         return {"run_id": run_id, "status": record["status"], "folder_path": record["folder_path"], "package_version": record["package_version"], "manifest": record["manifest"]}
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (ValueError, ValidationError, OSError, json.JSONDecodeError) as exc:
+    except OSError as exc:
+        logger.exception("Falha de armazenamento ao finalizar %s", run_id)
+        raise HTTPException(status_code=507, detail="Falha ao gravar o pacote no armazenamento configurado.") from exc
+    except (ValueError, ValidationError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

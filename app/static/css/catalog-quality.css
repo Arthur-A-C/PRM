@@ -1,0 +1,21 @@
+/* Qualidade dos Catálogos — visual Premium do PRM (tokens --cc-*, claro/escuro). Usa as classes cmp-* de commercial.css
+   para hero, tabela e paginação; aqui só o que é específico do módulo. */
+.cq{display:grid;gap:1rem}
+.cq-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:.6rem}
+.cq-metrics:empty{display:none}
+.cq-metrics article{display:grid;gap:.3rem;padding:.8rem .9rem;border:1px solid var(--cc-line,#e2e8f0);border-radius:12px;background:var(--cc-surface,#fff);
+  color:var(--cc-ink-3,#64748b);font-size:.78rem;box-shadow:var(--cc-shadow,0 2px 8px #0000000a)}
+.cq-metrics strong{font-size:1.5rem;color:var(--cc-ink,#17212d)}
+.cq-metrics article:nth-child(2) strong{color:var(--cc-success,#2f8a57)}
+.cq-metrics article:nth-child(3) strong{color:var(--cc-warn,#b7791f)}
+.cq-method{padding:.7rem .9rem;border:1px solid var(--cc-line,#e2e8f0);border-radius:12px;background:var(--cc-surface,#fff);font-size:.85rem;color:var(--cc-ink-2,#334155)}
+.cq-method summary{cursor:pointer;font-weight:600;color:var(--cc-primary,#2563eb)}
+.cq-filters{display:flex;flex-wrap:wrap;gap:.6rem;align-items:flex-end;padding:.9rem 1rem;border:1px solid var(--cc-line,#e2e8f0);border-radius:12px;background:var(--cc-surface,#fff)}
+.cq-filters label{display:grid;gap:.2rem;font-size:.78rem;font-weight:600;min-width:9rem;flex:1 1 9rem}
+.cq-filters input[type=number]{max-width:7rem}
+.cq .cmp-table{min-width:56rem}
+.cq .cmp-table td details summary{cursor:pointer;color:var(--cc-primary,#2563eb);font-size:.78rem}
+.cq .cmp-table td details p{margin:.2rem 0;font-size:.78rem;color:var(--cc-ink-2,#334155)}
+.cq .cmp-table td a{font-size:.75rem}
+.cq-pagination span{margin-right:auto}
+@media (max-width:640px){.cq-filters label{flex-basis:100%}.cq-filters input[type=number]{max-width:none}}

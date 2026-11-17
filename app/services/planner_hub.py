@@ -102,8 +102,7 @@ def create_item(db, user, payload):
     db.flush()
     audit(db, user, activity, "created_in_planner", "Criado no Planner" if kind == "task" else "Card criado no Planner para revisão",
           {"type": kind, "origin": origin, **links})
-    if kind == "task":
-        sync_alerts(db, activity)
+    sync_alerts(db, activity)  # tarefa: atribuição e prazo; card: aviso de revisão para quem o revisa
     if supplier:
         supplier_note(db, user, supplier, "planner_task_created" if kind == "task" else "planner_card_created", {"title": payload.title, "activity_id": str(activity.id)})
     return {"type": kind, "activity_id": str(activity.id)}
@@ -133,7 +132,7 @@ def create_meeting(db, user, supplier, assignee, payload, origin, links):
     db.flush()
     audit(db, user, event, "meeting_scheduled", "Reunião agendada no " + ("fornecedor" if origin == "fornecedor" else "Planner"),
           {"meeting_id": str(meeting.id), **links})
-    sync_alerts(db, event)
+    sync_alerts(db, event, actor=user)
     if supplier:
         supplier_note(db, user, supplier, "meeting_scheduled", {"title": payload.title, "meeting_id": str(meeting.id),
                                                                "date": payload.date.isoformat(), "time": payload.time.isoformat() if payload.time else None})
@@ -180,7 +179,7 @@ def reschedule(db, user, meeting, payload):
     db.add(ActivityAudit(organization_id=user.organization_id, activity_id=event.id, meeting_id=meeting.id, actor_id=user.id,
                          action="meeting_rescheduled", reason=payload.reason,
                          changes={"before": before, "after": {"title": payload.title, "date": payload.date.isoformat(), "schedule": schedule}}))
-    sync_alerts(db, event)
+    sync_alerts(db, event, actor=user)
     return {"version": meeting.version, "activity_id": str(event.id)}
 
 
@@ -198,6 +197,8 @@ def create_followup(db, user, supplier, payload):
     supplier_service.audit(db, supplier, user, "task_created", {"title": payload.title, "origin": "planner"})
     supplier_service.touch(supplier)
     db.flush()
+    from app.services.notifications import sync_task_alerts
+    sync_task_alerts(db, task, actor=user)
     return {"type": "followup", "supplier_id": str(supplier.id), "task_id": str(task.id)}
 
 
@@ -245,7 +246,15 @@ def from_activity(activity, now, meetings):
             "origin": details.get("origin") or ("ia" if details.get("field_origin") == "ai" else "reuniao"),
             "schedule": details.get("schedule"), "version": activity.version, "source_type": details.get("source_type"),
             "category": details.get("category"), "automation": bool(details.get("automation")),
-            "open": planner_meeting and "meeting" or "activity"}
+            "open": planner_meeting and "meeting" or "activity",
+            "research": _research(activity)}
+
+
+def _research(activity):
+    if (activity.details or {}).get("origin") != "radar_concorrente":
+        return None
+    from app.services.commercial_flow import research_progress
+    return research_progress(activity)
 
 
 def activities_in(db, user, start, end, now):

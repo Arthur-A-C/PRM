@@ -41,7 +41,7 @@ def docs_for(origin):
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(removal, "VERIFY_DELAYS", (0, 0))
-    monkeypatch.delenv(production.MASTER_SWITCH, raising=False)
+    # A trava global fica ligada pelo tests/conftest.py (escritas vão para o Shop falso); os testes da trava a desligam.
 
 
 @pytest.fixture
@@ -177,16 +177,17 @@ def test_role_flow_needs_no_environment_policy_or_grants(jobs, store_settings, p
     flow = portwell(jobs, store_settings, people)
     flow.approve("ana"); flow.execute("ana"); flow.restore("ana")
     assert flow.item()["state"] == "restored" and flow.grant_states() == []
-    assert not production.master_switch()
+    assert production.master_switch()  # a trava global precisa estar ligada para gravar (store_write_gate)
     assert flow.item()["restore"]["verified"]
 
 
-def test_legacy_environment_cannot_block_role_execution(jobs, store_settings, people, monkeypatch):
+def test_environment_switch_blocks_role_execution_before_any_write(jobs, store_settings, people, monkeypatch):
+    """Antes a trava era ignorada; agora PRM_REMOVAL_PRODUCTION_ALLOWED=false impede qualquer gravação na loja."""
     flow = portwell(jobs, store_settings, people)
     monkeypatch.setenv(production.MASTER_SWITCH, "false")
     flow.approve("dev"); flow.execute("dev")
-    assert flow.item()["state"] == "done"
-    assert not flow.envs.get(flow.org, "portwell")["production"]
+    assert flow.item()["state"] != "done"
+    assert not flow.shop.writes
 
 
 def test_old_queued_operation_requires_fresh_confirmation(jobs, store_settings, people):

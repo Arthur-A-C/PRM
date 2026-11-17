@@ -1,0 +1,172 @@
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<section class="radar-shell" data-radar-root>
+  <div class="radar-hero">
+    <div><span class="radar-kicker">Inteligência de mercado</span><h2>Encontre equivalentes do que já vendemos — e o que o mercado oferece e nós ainda não</h2>
+      <p>O PRM lê o nosso catálogo, pesquisa empresas brasileiras pelos atributos que definem cada produto, compara cada resultado com o que já vendemos (com pesos por categoria) e destaca equivalentes de marcas e modelos que ainda não comercializamos.</p></div>
+    <div class="radar-hero-actions">
+      <button type="button" class="radar-cta button-primary" data-radar-auto-open>Buscar novos produtos automaticamente</button>
+      <a class="button-secondary" href="/api/v1/radar/export.xlsx" data-radar-export="xlsx">Exportar Excel</a>
+    </div>
+  </div>
+
+  <div class="radar-notice" data-radar-coverage role="status">Carregando disponibilidade da busca automática…</div>
+  <div class="radar-message" data-radar-message aria-live="polite" hidden></div>
+
+  <section class="panel radar-progress" data-radar-progress hidden aria-live="polite">
+    <div class="radar-panel-title"><div><span class="radar-kicker">Busca automática</span><h3 data-radar-progress-title>Preparando</h3></div><button class="button-secondary" type="button" data-radar-progress-cancel hidden>Cancelar</button></div>
+    <ol class="radar-phases" data-radar-phases></ol>
+    <div class="radar-progress-counts" data-radar-progress-counts></div>
+    <ul class="radar-progress-notes" data-radar-progress-notes></ul>
+  </section>
+
+  <div class="radar-scope" data-radar-scope hidden role="status" aria-live="polite">
+    <div><span class="radar-kicker">Pesquisa selecionada</span><strong data-radar-scope-title>Resultados da pesquisa</strong><small data-radar-scope-meta></small></div>
+    <button type="button" class="button-secondary" data-radar-scope-clear>Ver todas as pesquisas</button>
+  </div>
+
+  <nav class="radar-tabs" aria-label="Áreas do Radar">
+    <button class="is-active" type="button" data-radar-view="overview">Visão geral</button>
+    <button type="button" data-radar-view="equivalents">Produtos equivalentes encontrados</button>
+    <button type="button" data-radar-view="products">Produtos encontrados</button>
+    <button type="button" data-radar-view="opportunities">Oportunidades salvas</button>
+    <button type="button" data-radar-view="profile">Perfil de mercado</button>
+    <button type="button" data-radar-view="search">Pesquisar site específico</button>
+  </nav>
+
+  <section class="radar-view is-active" data-radar-panel="overview">
+    <p class="radar-footnote radar-metrics-scope" data-radar-metrics-scope hidden></p>
+    <div class="radar-metrics">
+      <article><span>Produtos do nosso catálogo</span><strong data-radar-metric="catalog_items">—</strong><small>Analisados no perfil</small></article>
+      <article><span>Segmentos identificados</span><strong data-radar-metric="segments">—</strong><small>Ativos para pesquisa</small></article>
+      <article><span>Pesquisas realizadas</span><strong data-radar-metric="searches">—</strong><small data-radar-last>Sem atualização</small></article>
+      <article><span>Sites brasileiros descobertos</span><strong data-radar-metric="discovered_sites">—</strong><small>Pelo buscador</small></article>
+      <article><span>Produtos encontrados</span><strong data-radar-metric="products">—</strong><small>Metadados verificáveis</small></article>
+      <article class="radar-metric-highlight"><span>Equivalentes encontrados</span><strong data-radar-metric="equivalents">—</strong><small data-radar-metric-note="equivalents">Confirmados e a validar</small></article>
+      <article><span>Potenciais novidades</span><strong data-radar-metric="novelties">—</strong><small>Fora do nosso catálogo</small></article>
+      <article><span>Oportunidades salvas</span><strong data-radar-metric="opportunities">—</strong><small>Exceto descartadas</small></article>
+    </div>
+    <div class="radar-grid-two">
+      <article class="panel"><div class="radar-panel-title"><div><span class="radar-kicker">Execuções</span><h3>Pesquisas recentes</h3></div><button class="button-secondary" type="button" data-radar-refresh>Atualizar</button></div><div data-radar-searches class="radar-list"></div></article>
+      <article class="panel"><span class="radar-kicker">Como interpretar</span><h3>Classificação conservadora</h3>
+        <ul class="radar-guidance">
+          <li><strong>Equivalência confirmada</strong> — os atributos críticos da categoria coincidem com um item nosso (diferenças só em itens secundários, como USB/HDMI).</li>
+          <li><strong>Possível equivalência</strong> — nada diverge no que define o produto, mas falta dado na página: validar antes de decidir.</li>
+          <li><strong>Incompatibilidade técnica</strong> — mesma categoria, mas um atributo impeditivo diverge (ex.: touch × sem touch, CA × CC).</li>
+          <li><strong>Novo modelo</strong> — categoria que vendemos, modelo que não temos.</li>
+          <li><strong>Nova marca</strong> — fabricante que não aparece no nosso catálogo.</li>
+          <li><strong>Nova categoria</strong> — tipo de produto que não vendemos, encontrado a partir dos nossos segmentos.</li>
+          <li><strong>Já comercializado</strong> — marca e código coincidem com o nosso catálogo.</li>
+          <li><strong>Indeterminado</strong> — dados insuficientes; nenhuma conclusão inventada.</li>
+        </ul>
+        <p class="radar-footnote">A relevância usa apenas critérios verificáveis. “Fontes” é a quantidade de empresas brasileiras em que o Radar encontrou o produto — não indica volume de vendas.</p></article>
+    </div>
+  </section>
+
+  <section class="radar-view" data-radar-panel="equivalents" hidden>
+    <div class="panel radar-toolbar">
+      <label>Nível<select data-radar-eq-filter="level"><option value="">Confirmados e possíveis</option><option value="confirmed">Equivalência confirmada</option><option value="possible">Possível equivalência (validar)</option><option value="incompatible">Incompatibilidade técnica</option></select></label>
+      <label>Buscar<input type="search" data-radar-eq-filter="q" placeholder="Produto, marca ou modelo"></label>
+      <label class="radar-check"><input type="checkbox" data-radar-eq-filter="new_brand"> Somente marcas que não vendemos</label>
+      <button type="button" data-radar-eq-apply>Aplicar</button>
+    </div>
+    <p class="radar-footnote" data-radar-eq-counts></p>
+    <div class="radar-pairs" data-radar-equivalents></div><div class="radar-pagination" data-radar-eq-pagination></div>
+  </section>
+
+  <section class="radar-view" data-radar-panel="products" hidden>
+    <div class="panel radar-toolbar">
+      <label>Buscar<input type="search" data-radar-filter="q" placeholder="Produto, marca, modelo ou código"></label>
+      <label>Ordenar por<select data-radar-filter="order"><option value="relevance">Relevância</option><option value="recent">Mais recentes</option><option value="novelty">Tipo de novidade</option><option value="category">Categoria</option><option value="sources">Quantidade de fontes</option></select></label>
+      <label>Oportunidade<select data-radar-filter="novelty_kind"><option value="">Todas</option><option value="new_model">Novo modelo</option><option value="new_brand">Nova marca</option><option value="new_category">Nova categoria</option><option value="equivalent_other_brand">Equivalente de marca que não vendemos</option><option value="equivalent">Equivalente de modelo que não vendemos</option><option value="possible_equiv_other_brand">Possível equivalente de outra marca</option><option value="possible_equivalent">Possível equivalente</option><option value="possible_duplicate">Possível duplicidade</option><option value="already_sold">Já comercializado</option></select></label>
+      <label>Situação<select data-radar-filter="comparison_status"><option value="">Todas</option><option value="registered">Já cadastrado</option><option value="possible_duplicate">Possível duplicado</option><option value="equivalent">Produto equivalente</option><option value="potential_novelty">Potencial novidade</option><option value="undetermined">Não foi possível determinar</option></select></label>
+      <label>Segmento<select data-radar-filter="segment"><option value="">Todos</option></select></label>
+      <button type="button" data-radar-apply>Aplicar filtros</button><a href="/api/v1/radar/export.csv" data-radar-export="csv">CSV</a><a href="/api/v1/radar/export.xlsx" data-radar-export="xlsx">Excel</a>
+    </div>
+    <div class="radar-products" data-radar-products></div><div class="radar-pagination" data-radar-pagination></div>
+  </section>
+
+  <section class="radar-view" data-radar-panel="opportunities" hidden>
+    <div class="panel radar-toolbar"><label>Andamento<select data-radar-filter-opportunity="status"><option value="">Todos</option><option value="new">Novo</option><option value="analyzing">Em análise</option><option value="interesting">Interessante</option><option value="quotation">Enviado para cotação</option><option value="approved">Aprovado</option><option value="discarded">Descartado</option></select></label><label>Prioridade<select data-radar-filter-opportunity="priority"><option value="">Todas</option><option value="low">Baixa</option><option value="normal">Normal</option><option value="high">Alta</option><option value="urgent">Urgente</option></select></label><button type="button" data-radar-opportunity-apply>Aplicar filtros</button></div>
+    <div class="radar-products" data-radar-opportunities></div>
+  </section>
+
+  <section class="radar-view" data-radar-panel="profile" hidden>
+    <article class="panel">
+      <div class="radar-panel-title"><div><span class="radar-kicker">Derivado do catálogo próprio publicado</span><h3>Perfil de mercado</h3></div>
+        <div class="radar-card-actions"><button class="button-secondary" type="button" data-radar-profile-refresh hidden>Atualizar perfil</button><button type="button" data-radar-profile-save hidden>Salvar segmentos</button></div></div>
+      <p class="radar-footnote" data-radar-profile-summary>Carregando perfil…</p>
+      <div class="radar-segments" data-radar-segments></div>
+      <p class="radar-footnote" data-radar-profile-brands></p>
+    </article>
+  </section>
+
+  <section class="radar-view" data-radar-panel="search" hidden>
+    <article class="panel radar-manufacturers">
+      <span class="radar-kicker">Catálogo completo de fabricantes</span><h3>Coletar todos os produtos públicos de um fabricante</h3>
+      <p>Percorre categorias, subcategorias, séries, paginação e páginas de modelo do site oficial e grava cada modelo como produto do Radar. Coleta somente dados: não baixa imagens, PDFs, manuais ou catálogos, não publica nada na loja e respeita robots.txt e o intervalo entre páginas. <span data-radar-manufacturers-limit></span></p>
+      <div class="radar-list" data-radar-manufacturers><span>Carregando fabricantes…</span></div>
+    </article>
+    <div class="radar-grid-two">
+      <form class="panel radar-form" data-radar-search-form>
+        <span class="radar-kicker">Pesquisa direcionada (secundária)</span><h3>Analisar sites específicos</h3>
+        <p>Use quando quiser estudar um concorrente conhecido. A busca automática não depende deste cadastro.</p>
+        <div class="radar-form-grid"><label>Palavra-chave<input name="keyword" maxlength="120" placeholder="Opcional"></label><label>Marca<input name="brand" maxlength="120" placeholder="Opcional"></label><label>Região brasileira<input name="region" maxlength="100" value="Brasil"></label><label>Máximo de produtos<input name="max_products" type="number" min="1" max="50" value="50"></label></div>
+        <fieldset><legend>Sites cadastrados</legend><div data-radar-source-options class="radar-source-options"><span>Carregando fontes…</span></div></fieldset>
+        <button type="submit">Pesquisar sites selecionados</button><small>Respeita robots.txt, Crawl-delay e pedidos de pausa (HTTP 429) de cada site.</small>
+      </form>
+      <div class="radar-stack">
+        <form class="panel radar-form" data-radar-source-form hidden>
+          <span class="radar-kicker">Cobertura manual</span><h3>Cadastrar site concorrente</h3><p>Somente páginas públicas, respeitando robots.txt e limites do site.</p>
+          <label>Empresa brasileira<input name="name" required maxlength="200"></label><label>Site oficial<input name="base_url" required maxlength="1000" placeholder="https://empresa.com.br"></label><label>Região<input name="region" maxlength="100" value="Brasil"></label><label>Intervalo entre páginas (segundos)<input name="rate_limit_seconds" type="number" min="0" max="60" value="2"></label><label>URLs iniciais, uma por linha<textarea name="seed_urls" rows="3" placeholder="Opcional: páginas ou categorias públicas"></textarea></label><button type="submit">Salvar fonte</button>
+        </form>
+        <article class="panel"><span class="radar-kicker">Fontes</span><h3>Sites cadastrados</h3><div data-radar-sources class="radar-list"></div>
+          <h3 class="radar-subtitle">Descobertos automaticamente</h3><div data-radar-discovered class="radar-list"></div></article>
+      </div>
+    </div>
+  </section>
+
+  <dialog class="radar-dialog radar-auto-dialog" data-radar-auto-dialog aria-labelledby="radar-auto-title"><form method="dialog" class="radar-dialog-head"><div><span class="radar-kicker">Busca automática</span><h3 id="radar-auto-title">Buscar novos produtos</h3></div><button aria-label="Fechar">×</button></form>
+    <form class="radar-form radar-auto-form" data-radar-auto-form novalidate>
+      <ol class="radar-steps" aria-label="Etapas"><li class="is-current" data-radar-step-label="1">1. Segmentos e objetivo</li><li data-radar-step-label="2">2. Planejamento</li></ol>
+      <div class="radar-step" data-radar-step="1">
+        <p class="radar-footnote" data-radar-auto-provider></p>
+        <section class="radar-segment-picker" aria-labelledby="radar-seg-title">
+          <div class="radar-segment-picker-head"><h4 id="radar-seg-title">Quais segmentos deseja pesquisar?</h4><strong data-radar-seg-count aria-live="polite">0 selecionados</strong></div>
+          <p class="radar-footnote">Segmentos identificados automaticamente no nosso catálogo publicado, com a quantidade de produtos de cada um. O Radar pesquisa somente os segmentos marcados.</p>
+          <div class="radar-segment-tools">
+            <input type="search" data-radar-seg-search placeholder="Buscar segmento…" aria-label="Buscar segmento">
+            <button type="button" class="button-secondary" data-radar-seg-all>Selecionar todos</button>
+            <button type="button" class="button-secondary" data-radar-seg-none>Limpar seleção</button>
+          </div>
+          <div class="radar-segment-groups" data-radar-auto-segments role="group" aria-label="Segmentos do catálogo"></div>
+          <p class="radar-field-error" data-radar-seg-error hidden>Selecione ao menos um segmento para pesquisar.</p>
+        </section>
+        <fieldset><legend>Objetivo da busca</legend>
+          <label class="radar-check"><input type="radio" name="strategy" value="mixed" checked> Equivalentes e novidades <small>(recomendado: cerca de 5 de cada 8 consultas procuram equivalentes do que vendemos)</small></label>
+          <label class="radar-check"><input type="radio" name="strategy" value="equivalents"> Somente equivalentes <small>(atributos críticos dos nossos produtos, outras marcas)</small></label>
+          <label class="radar-check"><input type="radio" name="strategy" value="discovery"> Somente novidades <small>(tipos e características dos segmentos)</small></label>
+        </fieldset>
+        <div class="radar-form-grid">
+          <label>Consultas nesta pesquisa (requests)<input name="max_queries" type="number" min="1" max="8" value="8"><small data-radar-queries-hint></small></label>
+          <label>Quantidade máxima de produtos<input name="max_products" type="number" min="1" max="50" value="50"></label>
+        </div>
+        <div class="radar-dialog-actions"><button type="button" data-radar-plan-open>Revisar planejamento</button></div>
+      </div>
+      <div class="radar-step" data-radar-step="2" hidden>
+        <div class="radar-plan" data-radar-plan aria-live="polite"></div>
+        <label class="radar-check radar-plan-ack" data-radar-plan-ack hidden><input type="checkbox" name="confirm_uncovered" data-radar-plan-ack-input> Iniciar mesmo assim: os segmentos sem consulta ficam para as próximas pesquisas.</label>
+        <div class="radar-dialog-actions"><button type="button" class="button-secondary" data-radar-plan-back>Voltar e ajustar</button><button type="submit" data-radar-auto-submit>Iniciar pesquisa</button></div>
+      </div>
+      <small>Nada é simulado: os produtos vêm de páginas públicas reais encontradas pelo buscador. A prévia não consome consultas da Brave.</small>
+    </form></dialog>
+
+  <dialog class="radar-dialog" data-radar-dialog><form method="dialog" class="radar-dialog-head"><div><span class="radar-kicker">Oportunidade</span><h3 data-radar-dialog-title>Produto</h3></div><button aria-label="Fechar">×</button></form><form data-radar-opportunity-form class="radar-form"><input type="hidden" name="product_id"><label>Situação<select name="status"><option value="new">Novo</option><option value="analyzing">Em análise</option><option value="interesting">Interessante</option><option value="quotation">Enviado para cotação</option><option value="approved">Aprovado</option><option value="discarded">Descartado</option></select></label><label>Prioridade<select name="priority"><option value="low">Baixa</option><option value="normal" selected>Normal</option><option value="high">Alta</option><option value="urgent">Urgente</option></select></label><label>Responsável<select name="responsible_user_id"><option value="">Sem responsável</option></select></label><label>Observações<textarea name="notes" rows="5" maxlength="5000"></textarea></label><button type="submit">Salvar oportunidade</button></form></dialog>
+  <dialog class="radar-dialog radar-detail-dialog" data-radar-detail aria-labelledby="radar-detail-title"><form method="dialog" class="radar-dialog-head"><div><span class="radar-kicker">Detalhes do produto</span><h3 id="radar-detail-title" data-radar-detail-title>Produto</h3></div><button aria-label="Fechar">×</button></form><div class="radar-detail" data-radar-detail-body></div></dialog>
+  <dialog class="prm-sheet is-wide" data-radar-catalog-dialog aria-labelledby="rcp-title">
+    <div class="prm-sheet-frame">
+      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Catálogo de fabricante</p><h2 id="rcp-title" data-rcp-title>Publicar produtos no catálogo</h2><p class="prm-sheet-sub">Prévia obrigatória · somente adiciona produtos novos · nada existente é sobrescrito</p></div><button type="button" class="prm-sheet-close" data-rcp-close aria-label="Fechar">×</button></header>
+      <div class="prm-sheet-body" data-rcp-body aria-live="polite"></div>
+      <footer class="prm-sheet-foot"><p class="prm-sheet-error" data-rcp-error role="alert"></p><button type="button" class="button-secondary" data-rcp-close>Fechar</button><button type="button" class="button-primary" data-rcp-confirm disabled>Adicionar ao catálogo</button></footer>
+    </div>
+  </dialog>
+</section>

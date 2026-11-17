@@ -23,6 +23,7 @@ from app.repositories.catalog import (
 from app.repositories.comparisons import save_comparison
 from app.routers.auth import clear_auth_cookies, set_auth_cookies
 from app.services.auth import authenticate, create_login_session, find_auth_context
+from app.services import login_throttle
 from app.services.catalog_import import parse_decimal
 from app.services.refined_catalog_database import database_manifest, list_refined_items, current_items, current_comparison
 from app.services.current_analysis import summarize_current
@@ -42,12 +43,16 @@ NAV_ITEMS = (
     ("Digitalização", "/digitalizacao"),
     ("Integrações WooCommerce", "/integracoes-woocommerce"),
     ("Comparador", "/comparador"),
+    ("Radar de Produtos", "/radar-produtos"),
+    ("Web Scraping de Concorrentes", "/concorrentes"),
     ("Aplicações e regiões", "/aplicacoes-regioes"),
     # Cards e Reuniões saíram da navegação: o Planner é o centro operacional (rotas antigas redirecionam).
     ("Planner", "/planner"),
     ("Meus alertas", "/alertas"),
     ("Gestão", "/gestao"),
     ("Importações e qualidade", "/importacoes"),
+    ("Exportações", "/exportacoes"),
+    ("Qualidade dos Catálogos", "/dados/qualidade-catalogos"),
 )
 
 
@@ -70,6 +75,8 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
         auth = find_auth_context(db, raw_token)
         if auth is None:
             return RedirectResponse("/login", status_code=303)
+        if title == "Comparador":
+            return RedirectResponse("/comparador/catalogos", status_code=303)
         if auth.user.role not in MANAGERS:
             if auth.user.role == "vendedor" and request.url.path in {"/", "/comparador"}:
                 return RedirectResponse("/catalogos", status_code=303)
@@ -87,19 +94,30 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
         page_context = {
             "title": title,
             "user": auth.user,
-            "nav_items": visible_navigation(auth.user.role, NAV_ITEMS),
+            "nav_items": visible_navigation(auth.user.role, NAV_ITEMS)
+            + ((("Comparador de catálogos", "/comparador/catalogos"),) if auth.user.role == "vendedor" else ()),
             "companies": companies,
             "active_path": request.url.path,
             "csrf_token": request.cookies.get(settings.csrf_cookie_name, ""),
         }
         page_context.update(extra_context or {})
+        if title in {"Dashboard", "Comparador", "Catálogos", "Importações e qualidade"} and inspect(engine).has_table("cmp_runs"):
+            from app.services.catalog_comparison.store import dashboard_summary
+            page_context["cmp_summary"] = dashboard_summary(db, auth.user.organization_id)
+        # "Catálogo e mapa competitivo": Dashboard e topo do Comparador de catálogos
+        portfolio_page = title in {"Dashboard", "Comparador de catálogos"}
+        if portfolio_page and inspect(engine).has_table("cmp_runs"):
+            from app.services.market_map import for_organization as market_map
+            page_context["market_map"] = market_map(db, auth.user.organization_id)
         refined_manifest = database_manifest(db, auth.user.organization_id) if inspect(engine).has_table("refined_catalog_runs") else None
-        if title in {'Catálogos', 'Dashboard', 'Comparador', 'Importações e qualidade'}:
+        if title in {'Catálogos', 'Dashboard', 'Comparador', 'Importações e qualidade', 'Comparador de catálogos'}:
             from app.services.catalog_publication import publication_status
             page_context['catalog_publication'] = publication_status(db, auth.user.organization_id)
             from app.services.refined_catalog_database import source_registry
             page_context['analysis_sources'] = source_registry(refined_manifest)
-        page_context["refined_analysis"] = refined_manifest if title in {"Dashboard", "Comparador", "Importações e qualidade"} else None
+        page_context["refined_analysis"] = refined_manifest if title in {"Dashboard", "Comparador", "Importações e qualidade", "Comparador de catálogos"} else None
+        if title == "Comparador de catálogos":
+            page_context["current_analysis"] = summarize_current(refined_manifest)
         if title in {"Dashboard", "Comparador", "Importações e qualidade"}:
             page_context["current_analysis"] = summarize_current(refined_manifest)
             page_context["operations"] = operations_overview() if auth.user.role in {"gestor", "desenvolvedor"} else {"status": "restricted", "items": []}
@@ -229,9 +247,10 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
 
 
 @router.get("/login", response_class=HTMLResponse)
-def login_page(request: Request):
+def login_page(request: Request, senha: str = ""):
+    notice = "Senha alterada. Entre com a nova senha." if senha == "alterada" else None
     return templates.TemplateResponse(
-        request, "login.html", {"title": "Entrar", "error": None}
+        request, "login.html", {"title": "Entrar", "error": None, "notice": notice}
     )
 
 
@@ -240,17 +259,34 @@ def login_submit(
     request: Request,
     db: DbSession,
     settings: AppSettings,
-    email: str = Form(...),
-    password: str = Form(...),
+    email: str = Form(..., max_length=320),
+    password: str = Form(..., max_length=1024),
 ):
+    wait = login_throttle.retry_after(db, settings, email, login_throttle.client_ip(request))
+    if wait:
+        login_throttle.record(db, request, email, "blocked")
+        db.commit()
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {"title": "Entrar", "error": f"Muitas tentativas sem sucesso. Tente novamente em {max(1, wait // 60)} min."},
+            status_code=429,
+            headers={"Retry-After": str(wait)},
+        )
     user = authenticate(db, email, password)
     if user is None:
+        login_throttle.record(db, request, email, "failure")
+        db.commit()
         return templates.TemplateResponse(
             request,
             "login.html",
             {"title": "Entrar", "error": "E-mail ou senha inválidos."},
             status_code=401,
         )
+    login_throttle.record(db, request, email, "success", user.id)
+    if settings.enforce_password_policy_on_login and len(password) < settings.password_min_length:
+        db.commit()  # senha correta, mas fora da política: troca obrigatória antes de abrir sessão
+        return RedirectResponse("/conta/senha?motivo=politica", status_code=303)
     created = create_login_session(db, user, settings)
     db.commit()
     response = RedirectResponse("/", status_code=303)
@@ -357,6 +393,7 @@ def feature_page(page: str, request: Request, settings: AppSettings):
     route_titles["digitalizacao/resolucao-imagens"] = "Resolução de Imagens"
     route_titles["digitalizacao/remocao-arquivos"] = "Remoção de Arquivos"
     route_titles["reunioes/pauta-semanal"] = "Pauta Semanal"
+    route_titles["comparador/catalogos"] = "Comparador de catálogos"
     if page not in route_titles:
         raise HTTPException(status_code=404, detail="Página não encontrada.")
     return render_shell(request, settings, route_titles[page])

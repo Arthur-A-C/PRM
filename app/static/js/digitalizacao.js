@@ -1,6 +1,8 @@
 (() => {
   "use strict";
 
+  const MAX_PRODUCT_IMAGES = 50;
+
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) =>
     Array.from(root.querySelectorAll(selector));
@@ -295,7 +297,19 @@
       return;
     }
 
-    accepted.forEach((file) => {
+    const available = Math.max(0, MAX_PRODUCT_IMAGES - state.images.length);
+    if (!available) {
+      showMessage(
+        `Limite de ${MAX_PRODUCT_IMAGES} imagens por produto.`,
+        "warning",
+        elements.imagensContainer
+      );
+      return;
+    }
+
+    const selected = accepted.slice(0, available);
+
+    selected.forEach((file) => {
       const image = createImageState(file);
       state.recentImageIds.add(image.id);
       state.images.push(image);
@@ -304,7 +318,14 @@
     invalidateAnalysis();
     renderImages();
     updatePageState();
-    toast(accepted.length === 1 ? "1 foto adicionada." : `${accepted.length} fotos adicionadas.`);
+    if (selected.length < accepted.length) {
+      showMessage(
+        `Limite de ${MAX_PRODUCT_IMAGES} imagens por produto. ${selected.length} arquivo(s) foram adicionados.`,
+        "warning",
+        elements.imagensContainer
+      );
+    }
+    toast(selected.length === 1 ? "1 foto adicionada." : `${selected.length} fotos adicionadas.`);
   }
 
   function setMainImage(id) {

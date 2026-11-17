@@ -1,0 +1,71 @@
+/* Mapa competitivo do Dashboard (market-map.js). Usa os tokens do command-center.css (claro/escuro já definidos lá). */
+.mm {
+  --mm-temos: var(--c-shared);
+  --mm-lacuna: var(--c-rival);
+  --mm-pendente: var(--c-pending);
+  --mm-hatch: repeating-linear-gradient(135deg, var(--mm-temos) 0 4px, color-mix(in srgb, var(--mm-temos) 45%, var(--cc-surface)) 4px 8px);
+}
+
+/* ---------- linhas por empresa ---------- */
+.mm-rows { display: grid; gap: .3rem; margin-top: .9rem; }
+.cc.operations .mm-row {
+  display: grid; grid-template-columns: 10.5rem minmax(0, 1fr) 4.2rem; align-items: center; gap: .9rem; width: 100%;
+  padding: .55rem .6rem; border: 1px solid transparent; border-radius: var(--cc-radius-sm); background: transparent;
+  color: var(--cc-ink); font: inherit; text-align: left; cursor: pointer; box-shadow: none; transition: background-color .2s, border-color .2s;
+}
+.cc.operations .mm-row:hover { background: var(--cc-surface-2); transform: none; box-shadow: none; }
+.cc.operations .mm-row.is-active { background: var(--cc-surface-2); border-color: var(--cc-line-strong); }
+.cc.operations .mm-row:focus-visible { outline: 2px solid var(--c-group); outline-offset: 2px; }
+.mm-name { display: grid; gap: .15rem; min-width: 0; font-size: .82rem; font-weight: 650; }
+.mm-name small { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-family: var(--cc-mono); font-size: .6rem; font-weight: 400; color: var(--cc-ink-3); }
+.mm-origin { padding: .05rem .35rem; border-radius: 4px; font-style: normal; font-size: .54rem; letter-spacing: .06em; text-transform: uppercase; background: var(--cc-surface-3); color: var(--cc-ink-2); }
+.mm-origin.is-fabricante { background: color-mix(in srgb, var(--c-group) 14%, transparent); color: var(--c-group); }
+.mm-stack { display: flex; gap: 2px; height: 22px; min-width: 0; border-radius: 5px; background: var(--c-track); }
+.mm-seg { flex: 0 1 var(--w); min-width: 3px; transform-origin: left center; animation: cc-grow .9s .25s var(--cc-ease) both; transition: filter .15s; }
+.mm-stack > .mm-seg:first-child, .mm-bf-stack > .mm-seg:first-child { border-radius: 5px 0 0 5px; }
+.mm-stack > .mm-seg:last-child, .mm-bf-stack > .mm-seg:last-child { border-radius: 0 5px 5px 0; }
+.mm-stack > .mm-seg:only-child, .mm-bf-stack > .mm-seg:only-child { border-radius: 5px; }
+.mm-seg:hover, .mm-seg:focus-visible { filter: brightness(1.12) saturate(1.1); outline: none; }
+.mm-seg.is-temos, .mm-sw.is-temos { background: var(--mm-temos); }
+.mm-seg.is-temos.is-provavel { background: var(--mm-hatch); }
+.mm-seg.is-lacuna, .mm-sw.is-lacuna { background: var(--mm-lacuna); }
+.mm-seg.is-pendente, .mm-sw.is-pendente { background: var(--mm-pendente); }
+.mm-sw.is-mix { background: linear-gradient(90deg, var(--mm-temos) 0 33%, var(--mm-lacuna) 33% 66%, var(--mm-pendente) 66%); }
+.mm-value { display: grid; justify-items: end; font-family: var(--cc-display); font-size: 1rem; font-variant-numeric: tabular-nums; }
+.mm-value small { font-family: var(--cc-mono); font-size: .56rem; font-weight: 400; letter-spacing: .08em; text-transform: uppercase; color: var(--cc-ink-3); }
+.mm-legend small { color: var(--cc-ink-3); }
+.mm-legend .mm-sw, .cc-butterfly-head .mm-sw { display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; }
+.mm-legend .mm-sw.is-temos { background: linear-gradient(90deg, var(--mm-temos) 50%, transparent 50%), var(--mm-hatch); }
+
+/* ---------- detalhe da empresa ---------- */
+.mm-gauge-temos { stroke: var(--mm-temos); } .mm-gauge-lacuna { stroke: var(--mm-lacuna); } .mm-gauge-pendente { stroke: var(--mm-pendente); }
+.mm-breakdown .mm-sw { width: .7rem; height: .7rem; border-radius: 2px; }
+.mm-breakdown span small { overflow-wrap: anywhere; }
+
+/* ---------- composição por família ---------- */
+.mm-gap-summary { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: .9rem 0 0; font-size: .76rem; color: var(--cc-ink-2); }
+.mm-badge { display: inline-flex; align-items: center; padding: .1rem .4rem; border-radius: 4px; font-family: var(--cc-mono); font-size: .54rem; font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase; background: var(--cc-surface-3); color: var(--cc-ink-3); }
+.mm-badge.is-app { background: var(--mm-lacuna); color: #fff; }
+.mm-badge.is-part { background: color-mix(in srgb, var(--mm-lacuna) 16%, transparent); color: color-mix(in srgb, var(--mm-lacuna) 75%, var(--cc-ink)); }
+.mm-bf-row.is-app-gap { background: color-mix(in srgb, var(--mm-lacuna) 7%, transparent); }
+.mm-bf-row.is-app-gap:hover { background: color-mix(in srgb, var(--mm-lacuna) 12%, transparent); }
+.cc.operations .mm-family-link { color: var(--cc-ink); text-decoration: none; }
+.cc.operations .mm-family-link:hover, .cc.operations .mm-family-link:focus-visible { text-decoration: underline; }
+.mm-bf-stack { display: flex; gap: 1px; height: 14px; width: calc(var(--w) * .78); min-width: 3px; transform-origin: left center; animation: cc-grow .7s calc(var(--i, 0) * 35ms + .1s) var(--cc-ease) both; }
+.cc .mm-bf-mix { background: none; }
+
+@media (max-width: 720px) {
+  .cc.operations .mm-row { grid-template-columns: minmax(0, 1fr) auto; gap: .4rem .8rem; }
+  .mm-row .mm-stack { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mm-seg, .mm-bf-stack { animation: none; }
+}
+@media (forced-colors: active) {
+  .mm-seg, .mm-sw { forced-color-adjust: none; border: 1px solid CanvasText; }
+}
+.mm-filter { margin-top: 1rem; }
+/* Topo do Comparador de catálogos: a seção abre a página (sem o espaçamento/divisor de "segunda seção" do Dashboard). */
+.cc-portfolio-host { margin-bottom: 2rem; }
+.cc-portfolio-host > .cc-section-gap:first-child { margin-top: 0; padding-top: 0; border-top: 0; }

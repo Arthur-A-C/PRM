@@ -21,7 +21,7 @@
   const send=(url,body,method="POST")=>request(url,{method,headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body:body===undefined?undefined:JSON.stringify(body)});
   const when=v=>v?new Date(v).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"—";
   const day=v=>v?new Date(v+"T12:00:00").toLocaleDateString("pt-BR"):"";
-  const safeLink=url=>/^https:\/\//.test(url)||url.startsWith("/")?url:null;
+  const safeLink=url=>typeof url==="string"&&(/^https:\/\//.test(url)||/^\/(?![\/\\])/.test(url))?url:null; // "//host" levaria a outro domínio
   // One operation at a time; a click during another one is answered, never silently dropped.
   async function guard(task){if(busy){message("Aguarde: outra operação ainda está em andamento.");return;}busy=true;try{await task();}catch(e){message(e.message);}finally{busy=false;}}
 

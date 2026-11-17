@@ -6,6 +6,21 @@
   {% if title == "Digitalização" %}
   <link rel="stylesheet" href="{{ url_for('static', path='/css/digitalizacao.css') }}?v=20261022-envio">
   {% endif %}
+  {% if title == "Radar de Produtos" %}
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/product-radar.css') }}?v=20261104-14">
+  {% endif %}
+  {% if title == "Comparador de catálogos" %}
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/catalog-comparison.css') }}?v=20261106-revised">
+  {% endif %}
+  {% if title in ["Web Scraping de Concorrentes", "Exportações", "Planner", "Cards", "Meus alertas", "Reuniões", "Radar de Produtos", "Qualidade dos Catálogos"] %}
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/commercial.css') }}?v=20261110-3">
+  {% endif %}
+  {% if title == "Qualidade dos Catálogos" %}
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/catalog-quality.css') }}?v=20261111-1">
+  {% endif %}
+  {% if title in ["Dashboard", "Comparador de catálogos"] %}
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/market-map.css') }}?v=20261112-4">
+  {% endif %}
 {% endblock %}
 
 {% block body %}
@@ -13,10 +28,10 @@
   {# Navegação agrupada. Só organiza os itens que o backend já liberou para o cargo (nav_items); nada novo é exposto.
      Itens sem grupo caem em "Outros" para nunca sumirem do menu. #}
   {% set is_manager = user.role in ['gestor', 'desenvolvedor'] %}
-  {% set nav_icons = {'/': 'grid', '/fornecedores': 'users', '/catalogos': 'catalog', '/digitalizacao': 'scan', '/integracoes-woocommerce': 'store', '/comparador': 'compare', '/aplicacoes-regioes': 'map', '/cards': 'cards', '/reunioes': 'calendar', '/planner': 'clock', '/alertas': 'bell', '/gestao': 'shield', '/importacoes': 'upload'} %}
-  {% set nav_short = {'Integrações WooCommerce': 'Integrações', 'Importações e qualidade': 'Importações'} %}
-  {% set nav_groups = [('', ['/']), ('Operação', ['/digitalizacao', '/integracoes-woocommerce']), ('Relacionamento', ['/fornecedores']), ('Gestão', ['/planner', '/alertas']), ('Dados', ['/catalogos', '/comparador', '/aplicacoes-regioes', '/importacoes']), ('Administração', ['/gestao'])] %}
-  {% set nav_children = {'/digitalizacao': [('Resolução de imagens', '/digitalizacao/resolucao-imagens'), ('Cadastro via API', '/digitalizacao/cadastro-api'), ('Remoção de arquivos', '/digitalizacao/remocao-arquivos'), ('Geração em lote', '/digitalizacao/lotes'), ('Publicação em lote', '/digitalizacao/publicacao-lote')], '/planner': [('Pauta semanal', '/reunioes/pauta-semanal')]} if is_manager else {} %}
+  {% set nav_icons = {'/': 'grid', '/fornecedores': 'users', '/catalogos': 'catalog', '/digitalizacao': 'scan', '/integracoes-woocommerce': 'store', '/comparador': 'compare', '/radar-produtos': 'activity', '/aplicacoes-regioes': 'map', '/cards': 'cards', '/reunioes': 'calendar', '/planner': 'clock', '/alertas': 'bell', '/gestao': 'shield', '/importacoes': 'upload', '/comparador/catalogos': 'compare', '/concorrentes': 'search', '/exportacoes': 'download', '/dados/qualidade-catalogos': 'check'} %}
+  {% set nav_short = {'Integrações WooCommerce': 'Integrações', 'Importações e qualidade': 'Importações', 'Web Scraping de Concorrentes': 'Concorrentes', 'Qualidade dos Catálogos': 'Qualidade'} %}
+  {% set nav_groups = [('', ['/']), ('Operação', ['/digitalizacao', '/integracoes-woocommerce']), ('Relacionamento', ['/fornecedores']), ('Gestão', ['/planner', '/alertas']), ('Dados', ['/catalogos', '/comparador', '/comparador/catalogos', '/radar-produtos', '/concorrentes', '/aplicacoes-regioes', '/importacoes', '/exportacoes', '/dados/qualidade-catalogos']), ('Administração', ['/gestao'])] %}
+  {% set nav_children = {'/digitalizacao': [('Resolução de imagens', '/digitalizacao/resolucao-imagens'), ('Cadastro via API', '/digitalizacao/cadastro-api'), ('Remoção de arquivos', '/digitalizacao/remocao-arquivos'), ('Geração em lote', '/digitalizacao/lotes'), ('Publicação em lote', '/digitalizacao/publicacao-lote')], '/planner': [('Pauta semanal', '/reunioes/pauta-semanal')], '/comparador': [('Catálogos × concorrentes', '/comparador/catalogos')]} if is_manager else {} %}
   {% set grouped = [] %}{% for _, hrefs in nav_groups %}{% for h in hrefs %}{% set _ = grouped.append(h) %}{% endfor %}{% endfor %}
   {% set nav_parent = namespace(label='', href='') %}
   {% for label, href in nav_items %}{% for child_label, child_href in nav_children.get(href, []) %}{% if active_path == child_href %}{% set nav_parent.label = label %}{% set nav_parent.href = href %}{% endif %}{% endfor %}{% endfor %}
@@ -62,7 +77,7 @@
     </div>
   </aside>
   <main class="content{% if title not in ['Dashboard', 'Comparador', 'Importações e qualidade', 'Cards', 'Meus alertas', 'Reuniões', 'Planner'] %} prm-ui{% endif %}" id="conteudo">
-    {% set page_subtitles = {'Dashboard': 'Resumo da operação, do portfólio e das atividades', 'Fornecedores': 'Funil de relacionamento, contatos, documentos e próximos passos', 'Catálogos': 'Ofertas das empresas monitoradas, com filtros e comparação', 'Digitalização': 'Do documento técnico ao pacote de cadastro', 'Resolução de Imagens': 'Tamanho e formato padronizados para as fotos dos produtos', 'Cadastro via API': 'Imagens e documentos enviados a produtos que já existem na loja', 'Remoção de Arquivos': 'Desvínculo de imagens e documentos com Dry Run, aprovação e restauração', 'Geração em Lote': 'Datasheets gerados a partir de pastas de produtos', 'Publicação em Lote': 'Pacotes gerados em lote enviados ao cadastro via API', 'Integrações WooCommerce': 'Conexão e situação das lojas Choice, SAG e Portwell', 'Comparador': 'Atributos e compatibilidade lado a lado', 'Aplicações e regiões': 'Aplicações dos produtos e cobertura por região', 'Cards': 'Tarefas e decisões extraídas das reuniões', 'Reuniões': 'Transcrições, propostas e compromissos', 'Pauta Semanal': 'O que avançou no desenvolvimento do PRM na semana', 'Planner': 'Tarefas, reuniões, cards e follow-ups de fornecedores em um só lugar', 'Meus alertas': 'Prazos e pendências atribuídos a você', 'Gestão': 'Contas e níveis de acesso da organização', 'Importações e qualidade': 'Procedência e qualidade da base', 'Comparação atual': 'Produtos lado a lado', 'Comparação direta': 'Produtos lado a lado'} %}
+    {% set page_subtitles = {'Dashboard': 'Resumo da operação, do portfólio e das atividades', 'Fornecedores': 'Funil de relacionamento, contatos, documentos e próximos passos', 'Catálogos': 'Ofertas das empresas monitoradas, com filtros e comparação', 'Digitalização': 'Do documento técnico ao pacote de cadastro', 'Resolução de Imagens': 'Tamanho e formato padronizados para as fotos dos produtos', 'Cadastro via API': 'Imagens e documentos enviados a produtos que já existem na loja', 'Remoção de Arquivos': 'Desvínculo de imagens e documentos com Dry Run, aprovação e restauração', 'Geração em Lote': 'Datasheets gerados a partir de pastas de produtos', 'Publicação em Lote': 'Pacotes gerados em lote enviados ao cadastro via API', 'Integrações WooCommerce': 'Conexão e situação das lojas Choice, SAG e Portwell', 'Comparador': 'Atributos e compatibilidade lado a lado', 'Comparador de catálogos': 'Portwell e Choice × Eco e Dimensional: cobertura, pares, preços e revisão', 'Radar de Produtos': 'Descoberta de produtos e oportunidades no mercado brasileiro', 'Web Scraping de Concorrentes': 'Catálogos públicos de concorrentes brasileiros → produtos para pesquisar no exterior', 'Exportações': 'CSV, Excel e ZIP dos dados que você pode consultar', 'Qualidade dos Catálogos': 'Completude, inconsistências e possíveis duplicados das ofertas cadastradas', 'Aplicações e regiões': 'Aplicações dos produtos e cobertura por região', 'Cards': 'Tarefas e decisões extraídas das reuniões', 'Reuniões': 'Transcrições, propostas e compromissos', 'Pauta Semanal': 'O que avançou no desenvolvimento do PRM na semana', 'Planner': 'Tarefas, reuniões, cards e follow-ups de fornecedores em um só lugar', 'Meus alertas': 'Prazos e pendências atribuídos a você', 'Gestão': 'Contas e níveis de acesso da organização', 'Importações e qualidade': 'Procedência e qualidade da base', 'Comparação atual': 'Produtos lado a lado', 'Comparação direta': 'Produtos lado a lado'} %}
     <header class="page-header workspace-header cc-header">
       <div class="page-header-main">
         <div class="page-heading">
@@ -79,12 +94,23 @@
           <span class="cc-clock-meta"><span data-workspace-date>—</span><span class="cc-clock-zone">BRT</span></span>
         </div>
         <button class="theme-toggle" type="button" data-prm-theme-toggle aria-label="Alternar tema"><span class="theme-toggle-icon" aria-hidden="true">{{ ui.icon('moon') }}{{ ui.icon('sun') }}</span><span class="sr-only" data-prm-theme-label>Tema escuro</span></button>
+        {# Central de notificações (notifications.js): sino com contador, painel compacto não modal e avisos flutuantes. #}
+        <div class="prm-notify" data-prm-notify data-user="{{ user.id }}">
+          <button class="prm-notify-bell" type="button" data-notify-toggle aria-expanded="false" aria-controls="prm-notify-panel" aria-label="Notificações" title="Notificações">{{ ui.icon('bell') }}<span class="prm-notify-badge" data-notify-badge aria-hidden="true" hidden></span></button>
+          <section class="prm-notify-panel" id="prm-notify-panel" role="dialog" aria-modal="false" aria-labelledby="prm-notify-title" tabindex="-1" hidden>
+            <header class="prm-notify-head"><h2 id="prm-notify-title">Notificações</h2><button class="prm-notify-readall" type="button" data-notify-readall disabled>Marcar todas como lidas</button></header>
+            <div class="prm-notify-body" data-notify-body aria-busy="true" aria-live="polite"><div class="prm-notify-skeleton" aria-hidden="true"><span></span><span></span><span></span></div><span class="sr-only">Carregando notificações</span></div>
+            <footer class="prm-notify-foot"><button class="prm-notify-more" type="button" data-notify-more hidden>Mostrar anteriores</button><a href="/alertas">Abrir Meus alertas</a></footer>
+          </section>
+          <template data-notify-icons>{% for name in ['bell', 'star', 'users', 'file', 'clock', 'calendar', 'cards', 'list', 'check', 'alert', 'info'] %}<span data-icon="{{ name }}">{{ ui.icon(name) }}</span>{% endfor %}</template>
+        </div>
         <span class="cc-user" title="{{ user.name }} · {{ user.role|capitalize }}"><span class="cc-avatar" aria-hidden="true">{{ (user.name or '?')[:1]|upper }}</span><span class="cc-user-copy"><strong>{{ user.name }}</strong><small>{{ user.role|capitalize }}</small></span></span>
       </div>
     </header>
 
-    {% if catalog_publication is defined and title != 'Dashboard' and user.role in ['gestor', 'desenvolvedor'] %}{% include '_catalog_publication.html' %}{% endif %}
+    {% if catalog_publication is defined and title not in ['Dashboard', 'Comparador de catálogos'] and user.role in ['gestor', 'desenvolvedor'] %}{% include '_catalog_publication.html' %}{% endif %}
     {% if title == 'Dashboard' %}{% include "_overview.html" %}{% endif %}
+    {% if cmp_summary and title in ['Comparador', 'Catálogos', 'Importações e qualidade'] %}{% with compact = False %}{% include "_catalog_comparison_card.html" %}{% endwith %}{% endif %}
     {% if is_manager and title in ['Digitalização', 'Resolução de Imagens', 'Cadastro via API', 'Remoção de Arquivos', 'Geração em Lote', 'Publicação em Lote'] %}{% include "_digitalization_tabs.html" %}{% endif %}
     {% if title in ['Dashboard', 'Comparador', 'Importações e qualidade'] %}
       {% if refined_analysis or title == 'Dashboard' %}
@@ -194,6 +220,17 @@
       {% include '_meeting_pages.html' %}
     {% elif title == "Fornecedores" %}
       {% include "suppliers.html" %}
+    {% elif title == "Radar de Produtos" %}
+      {% include "product_radar.html" %}
+    {% elif title == "Web Scraping de Concorrentes" %}
+      {% include "competitors.html" %}
+    {% elif title == "Exportações" %}
+      {% include "data_exports.html" %}
+    {% elif title == "Qualidade dos Catálogos" %}
+      {% include "_catalog_quality.html" %}
+    {% elif title == "Comparador de catálogos" %}
+      <div class="operations cc cc-portfolio-host" data-mm-host>{% include "_portfolio_section.html" %}</div>
+      {% include "catalog_comparison.html" %}
     {% elif title == "Pauta Semanal" %}
       {% include "weekly_agenda.html" %}
     {% elif title == "Digitalização" %}
@@ -214,7 +251,7 @@
       {% include "store_file_removal.html" %}
     {% else %}
     <section class="panel empty-state-panel">
-      <div class="empty-icon" aria-hidden="true">◇</div>
+      <div class="empty-icon" aria-hidden="true">{{ ui.icon('map' if title == 'Aplicações e regiões' else 'grid') }}</div>
       <h2>{{ title }}</h2>
       <p>Esta área já possui rota própria e controle de sessão. A funcionalidade de domínio será implementada na fase correspondente.</p>
       <a class="button-secondary" href="/">Voltar à visão geral</a>
@@ -223,31 +260,40 @@
     {% if title in ['Cards', 'Meus alertas', 'Reuniões', 'Planner'] %}{% include '_activity_dialog.html' %}{% endif %}
   </main>
 </div>
+<section class="prm-ntoasts" data-notify-toasts aria-label="Avisos de notificações" aria-live="polite" aria-relevant="additions"></section>
 {% endblock %}
 
 {% block scripts %}
   {% if title in ("Cadastro via API", "Resolução de Imagens", "Publicação em Lote", "Geração em Lote") %}<script src="{{ url_for('static', path='/js/local-files.js') }}?v=20261023-svg" defer></script>{% endif %}
-  {% if title == "Cadastro via API" %}<script src="{{ url_for('static', path='/js/store-registration.js') }}?v=20261028-ux3" defer></script>{% endif %}
+  {% if title == "Cadastro via API" %}<script src="{{ url_for('static', path='/js/store-registration.js') }}?v=20261030-json1" defer></script>{% endif %}
   {% if title == "Pauta Semanal" %}<script src="{{ url_for('static', path='/js/weekly-agenda.js') }}?v=20261028-ux3" defer></script>{% endif %}
   {% if title == "Remoção de Arquivos" %}<script src="{{ url_for('static', path='/js/store-file-removal.js') }}?v=20261028-ux3" defer></script>{% endif %}
   {% if title == "Resolução de Imagens" %}<script src="{{ url_for('static', path='/js/image-resolution.js') }}?v=20261028-ux3" defer></script>{% endif %}
   {% if title == "Publicação em Lote" %}<script src="{{ url_for('static', path='/js/batch-publication.js') }}?v=20261028-ux3" defer></script>{% endif %}
-  {% if title == "Integrações WooCommerce" %}<script src="{{ url_for('static', path='/js/store-integrations.js') }}?v=20261020-1" defer></script>{% endif %}
+  {% if title == "Integrações WooCommerce" %}<script src="{{ url_for('static', path='/js/store-integrations.js') }}?v=20261029-v3" defer></script>{% endif %}
   {% if title == "Geração em Lote" %}<script src="{{ url_for('static', path='/js/datasheet-batches.js') }}?v=20261028-ux3" defer></script>{% endif %}
   {% if title in ("Resolução de Imagens", "Cadastro via API", "Remoção de Arquivos", "Geração em Lote", "Publicação em Lote") %}<script src="{{ url_for('static', path='/js/flow-guide.js') }}?v=20261028-1" defer></script>{% endif %}
   {% if title == "Comparação atual" %}<script src="{{ url_for('static', path='/js/comparison-view.js') }}?v=20261028-1" defer></script>{% endif %}
   {% if title in ['Cards', 'Meus alertas', 'Reuniões', 'Planner'] %}
-  <script src="{{ url_for('static', path='/js/meetings.js') }}?v=20261028-ux3" defer></script>
+  <script src="{{ url_for('static', path='/js/meetings.js') }}?v=20261110-1" defer></script>
   {% endif %}
-  {% if title == 'Planner' %}<script src="{{ url_for('static', path='/js/planner.js') }}?v=20261028-ux3" defer></script>{% endif %}
+  {% if title == 'Planner' %}<script src="{{ url_for('static', path='/js/planner.js') }}?v=20261110-1" defer></script>{% endif %}
+  {% if title in ['Cards', 'Meus alertas', 'Reuniões', 'Planner'] %}<script src="{{ url_for('static', path='/js/planner-research.js') }}?v=20261110-2" defer></script>{% endif %}
+  {% if title == 'Web Scraping de Concorrentes' %}<script src="{{ url_for('static', path='/js/competitors.js') }}?v=20261110-2" defer></script>{% endif %}
+  {% if title == 'Exportações' %}<script src="{{ url_for('static', path='/js/data-exports.js') }}?v=20261111-2" defer></script>{% endif %}
+  {% if title == 'Qualidade dos Catálogos' %}<script src="{{ url_for('static', path='/js/catalog-quality.js') }}?v=20261111-1" defer></script>{% endif %}
   <script src="{{ url_for('static', path='/js/ui.js') }}?v=20261028-ux3e" defer></script>
+  <script src="{{ url_for('static', path='/js/notifications.js') }}?v=20261028-notify1" defer></script>
   {% if title == 'Dashboard' %}<script src="{{ url_for('static', path='/js/overview.js') }}?v=20261028-followup" defer></script>{% endif %}
+  {% if title in ['Dashboard', 'Comparador de catálogos'] %}<script src="{{ url_for('static', path='/js/market-map.js') }}?v=20261112-4" defer></script>{% endif %}
+  {% if title == 'Radar de Produtos' %}<script src="{{ url_for('static', path='/js/radar-catalog-publish.js') }}?v=20261110-1" defer></script><script src="{{ url_for('static', path='/js/product-radar.js') }}?v=20261110-1" defer></script>{% endif %}
+  {% if title == 'Comparador de catálogos' %}<script src="{{ url_for('static', path='/js/catalog-comparison.js') }}?v=20261112-1" defer></script>{% endif %}
   <script src="{{ url_for('static', path='/js/workspace.js') }}?v=20261026-ds1" defer></script>
   {% if title == 'Dashboard' or (refined_analysis and title in ['Comparador', 'Importações e qualidade']) %}
   <script src="{{ url_for('static', path='/js/command-center.js') }}?v=20261027-registry" defer></script>
   {% endif %}
   {% if title == "Digitalização" %}
-  <script src="{{ url_for('static', path='/js/digitalizacao.js') }}?v=20261027-dash" defer></script>
+  <script src="{{ url_for('static', path='/js/digitalizacao.js') }}?v=20261030-images50" defer></script>
   <script src="{{ url_for('static', path='/js/registration.js') }}?v=20261027-dash" defer></script>
   {% endif %}
 {% endblock %}

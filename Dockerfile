@@ -32,7 +32,7 @@ WORKDIR /app
 COPY --chown=prm:prm . .
 # Data directories exist with the right owner so named volumes inherit it on first use.
 RUN mkdir -p data/store_publish data/datasheet_batches data/integrations data/meetings data/products \
-        data/imports data/exports data/backups data/analysis data/tools /mnt/prm-fotos \
+        data/imports data/exports data/backups data/analysis data/tools data/radar /mnt/prm-fotos \
     && chown -R prm:prm data /mnt/prm-fotos \
     && chmod +x docker/entrypoint.sh
 USER prm

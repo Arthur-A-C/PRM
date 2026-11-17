@@ -5,9 +5,11 @@ from app.services.comparison_details import extract_components, usb_components
 
 
 class AttributeAnalysis:
-    def __init__(self):
+    def __init__(self, *, own_sources=None, competitor_sources=None):
         self.counts = defaultdict(Counter)
         self.profiles = []
+        self.own_sources = set(own_sources or {'portwell', 'choice'})
+        self.competitor_sources = list(competitor_sources or ['eco', 'dimensional'])
 
     def observe(self, item, attrs):
         source = item['source_id']
@@ -36,10 +38,10 @@ class AttributeAnalysis:
     def summary(self):
         own = defaultdict(set)
         for source, family, public, os in self.profiles:
-            if source in {'portwell', 'choice'} and public and family != 'unknown' and os:
+            if source in self.own_sources and public and family != 'unknown' and os:
                 own[family].add(os)
         reports = []
-        for source in ['eco', 'dimensional']:
+        for source in self.competitor_sources:
             c = self.counts[source]
             outcomes = Counter()
             for src, family, _, os in self.profiles:

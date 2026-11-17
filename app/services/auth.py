@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.models import LoginSession, User
 from app.services.security import (
+    DUMMY_PASSWORD_HASH,
     hash_secret,
     new_secret,
     normalize_email,
@@ -30,7 +31,11 @@ class AuthContext:
 
 def authenticate(db: Session, email: str, password: str) -> User | None:
     user = db.scalar(select(User).where(User.email == normalize_email(email)))
-    if not user or not user.active or not verify_password(user.password_hash, password):
+    if not user or not user.active:
+        # Mesmo custo de uma senha errada: o tempo de resposta não revela quais e-mails têm conta ativa.
+        verify_password(DUMMY_PASSWORD_HASH, password)
+        return None
+    if not verify_password(user.password_hash, password):
         return None
     return user
 

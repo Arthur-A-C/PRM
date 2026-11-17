@@ -114,6 +114,7 @@
     const chips = el('span', null, 'mt-chips pl-item-chips');
     if (late(item)) chips.append(chip('Atrasado', 'is-alert'));
     if (item.priority === 'alta') chips.append(chip('Prioridade alta', 'is-warn'));
+    if (item.research) chips.append(chip(`Pesquisa: ${item.research.products} produto(s) · ${item.research.suppliers} fornecedor(es)${item.research.approved ? ' · ' + item.research.approved + ' aprovado(s)' : ''}`, item.research.approved ? 'is-ok' : 'is-info'));
     if (['draft', 'approved'].includes(item.approval)) chips.append(chip(APPROVAL[item.approval], 'is-info'));
     if (item.status !== 'todo' && STATUS[item.status] && !(item.source === 'meeting')) chips.append(chip(STATUS[item.status], item.status === 'done' ? 'is-ok' : item.status === 'blocked' ? 'is-alert' : ''));
     main.append(when, body, chips);
@@ -164,7 +165,7 @@
       const draw = all => {
         cell.querySelectorAll('button').forEach(b => b.remove());
         rows.slice(0, all ? rows.length : 3).forEach(item => {
-          const b = el('button', `${clock(item) ? clock(item) + ' · ' : ''}${item.title}`, `pl-cal-item is-${item.type}${isOpen(item) ? '' : ' is-closed'}`); b.type = 'button';
+          const b = el('button', `${clock(item) ? clock(item) + ' · ' : ''}${item.title}`, `pl-cal-item is-${item.type}${isOpen(item) ? (late(item) ? ' is-late' : '') : ' is-closed'}`); b.type = 'button';
           b.title = `${TYPE[item.type]} · ${userName(item.assignee_user_id)}${item.supplier_name ? ' · ' + item.supplier_name : ''}`;
           b.addEventListener('click', () => openItem(item)); cell.append(b);
         });

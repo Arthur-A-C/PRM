@@ -1,6 +1,7 @@
 """Explicit, organization-scoped import into the existing Offer catalog."""
 import hashlib
 import json
+import logging
 import uuid
 from zipfile import BadZipFile
 from xml.etree.ElementTree import ParseError
@@ -24,6 +25,7 @@ from app.services.catalog_import import publish_catalog, preview_row
 from app.services.catalog_table import FIELDS, read_table, suggest_mapping, mapped_preview
 
 router = APIRouter(prefix="/api/v1/catalog-imports", tags=["Importação de catálogos"])
+logger = logging.getLogger("prm.catalog_imports")
 
 
 def guard(auth, token=None, *, write=False):
@@ -44,6 +46,10 @@ def options(auth: CurrentAuth, db: DbSession, settings: AppSettings):
 class CompetitorCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     domain: str | None = Field(default=None, max_length=255)
+
+
+class CatalogDeleteInput(BaseModel):
+    confirmation: str = Field(min_length=1, max_length=255)
 
 
 @router.post("/competitors", status_code=201)
@@ -132,6 +138,35 @@ def history(auth: CurrentAuth, db: DbSession):
                       for b, c, user in rows]}
 
 
+@router.delete("/{import_id}")
+def remove_import(import_id: uuid.UUID, payload: CatalogDeleteInput, auth: CurrentAuth,
+                  db: DbSession, csrf: str | None = Header(None, alias="X-CSRF-Token")):
+    guard(auth, csrf, write=True)
+    batch = db.scalar(select(CatalogImport).where(
+        CatalogImport.id == import_id,
+        CatalogImport.organization_id == auth.user.organization_id,
+    ))
+    if batch is None:
+        raise HTTPException(404, "Importação não encontrada.")
+    if payload.confirmation.strip() != batch.original_filename:
+        raise HTTPException(422, "Digite exatamente o nome do arquivo para confirmar.")
+    try:
+        from app.services.catalog_deletion import remove_catalog_import
+        result = remove_catalog_import(db, organization_id=auth.user.organization_id,
+                                       import_id=import_id)
+        db.commit()
+        return result
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    except Exception:
+        db.rollback()
+        raise
+
+
 @router.post("/prepare")
 def prepare(auth: CurrentAuth, db: DbSession, settings: AppSettings,
             file: UploadFile = File(...), company_id: uuid.UUID = Form(...),
@@ -201,11 +236,21 @@ def prepare(auth: CurrentAuth, db: DbSession, settings: AppSettings,
                                  "_origin": {"source_group": group, "name": company.name, "id": str(company.id)}}
             db.commit()
             return {**result, "result": asdict(published), "catalog_url": "/catalogos?view=legacy&company=" + company.code}
+    except KeyError as exc:
+        # KeyError (subclasse de LookupError) vem de bibliotecas de leitura: a mensagem pode expor detalhes internos.
+        db.rollback()
+        logger.exception("Falha ao ler planilha de catálogo")
+        raise HTTPException(422, "Arquivo ou configuração inválida: não foi possível ler a planilha.") from exc
     except LookupError as exc:
         db.rollback()
         raise HTTPException(404, str(exc)) from exc
-    except (ValueError, UnicodeError, OSError, KeyError, BadZipFile, ParseError, XLRDError) as exc:
+    except (ValueError, UnicodeError) as exc:
         db.rollback()
         raise HTTPException(422, "Arquivo ou configuração inválida: " + str(exc)) from exc
+    except (OSError, BadZipFile, ParseError, XLRDError) as exc:
+        # Caminhos do servidor e mensagens internas ficam só no log.
+        db.rollback()
+        logger.exception("Falha ao ler planilha de catálogo")
+        raise HTTPException(422, "Arquivo ou configuração inválida: arquivo corrompido ou em formato não suportado.") from exc
     finally:
         file.file.close()

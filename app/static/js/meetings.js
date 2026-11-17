@@ -3,7 +3,7 @@
   'use strict';
   const base = '/api/v1/planner', q = (s, root = document) => root.querySelector(s);
   const csrf = q('input[name=csrf_token]')?.value || '';
-  const labels = {draft:'Rascunho',approved:'Aprovado',rejected:'Rejeitado',published:'Publicado',todo:'A fazer',in_progress:'Em andamento',waiting_external:'Aguardando parceiro',blocked:'Bloqueada',done:'Concluída',cancelled:'Cancelada',on_time:'Em dia',attention:'Atenção',prioritize:'Priorizar',overdue:'Vencida',no_deadline:'Sem prazo',unconfirmed:'Prazo a confirmar',assigned:'Atribuição',today:'Vence hoje',soon:'Vencimento próximo'};
+  const labels = {draft:'Rascunho',approved:'Aprovado',rejected:'Rejeitado',published:'Publicado',todo:'A fazer',in_progress:'Em andamento',waiting_external:'Aguardando parceiro',blocked:'Bloqueada',done:'Concluída',cancelled:'Cancelada',on_time:'Em dia',attention:'Atenção',prioritize:'Priorizar',overdue:'Vencida',no_deadline:'Sem prazo',unconfirmed:'Prazo a confirmar',assigned:'Atribuição',rescheduled:'Prazo/horário alterado',starts_soon:'Começa em 15 min',today:'Vence hoje',soon:'Vencimento próximo'};
   let users = [], me = '', canManage = false, active = null, meetingId = null, meetingData = null, cardRows = [], offset = 0, selected = new Map(), pollTimer;
   let month = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit'}).format(new Date());
   // Intl en-CA month-only may use MM/YYYY; build year/month by parts instead.
@@ -18,7 +18,7 @@
   const hub = () => q('[data-planner-hub]');
   const sheetAsk = o => window.PRM?.sheet?.ask ? window.PRM.sheet.ask(o) : Promise.resolve(prompt(o.label || o.title));
   const sheetConfirm = o => window.PRM?.sheet?.confirm ? window.PRM.sheet.confirm(o) : Promise.resolve(confirm(o.text || o.title));
-  const origins = {planner:'Criado no Planner',fornecedor:'Criado a partir do fornecedor'};
+  const origins = {planner:'Criado no Planner',fornecedor:'Criado a partir do fornecedor',radar_concorrente:'Web Scraping de Concorrentes'};
   async function api(path, options={}) {
     const response = await fetch(base+path,{credentials:'same-origin',...options,headers:{'X-CSRF-Token':csrf,...(options.body && !(options.body instanceof FormData)?{'Content-Type':'application/json'}:{}),...options.headers}});
     if(!response.ok) { let error; try{error=await response.json();}catch{error={detail:`HTTP ${response.status}`};} throw new Error(typeof error.detail==='string'?error.detail:'Dados inválidos; confira os campos, datas e permissões.'); }
@@ -33,9 +33,9 @@
   function card(row, selection=false) {
     const article=el('article',undefined,'mt-card'+(row.approval==='draft'?' is-draft':'')); article.dataset.id=row.id; article.dataset.band=row.deadline.band;
     if(selection) { article.classList.add('mt-operational-card'); const label=el('label',undefined,'mt-check'), check=el('input'); check.type='checkbox'; check.checked=selected.has(row.id); check.addEventListener('change',()=>{check.checked?selected.set(row.id,row):selected.delete(row.id);article.classList.toggle('is-print-selected',check.checked);}); label.append(check,el('span','Selecionar'));article.append(label);article.classList.toggle('is-print-selected',check.checked); }
-    const heading=el('h3',(row.kind==='event'?'◷ ':'☑ ')+row.title);heading.title=row.title;
+    const heading=el('h3'),dot=el('span','','pl-type-dot is-'+(row.kind==='event'?'meeting':row.details.planner_kind==='task'?'task':row.details.planner_kind==='followup'?'followup':'card'));dot.setAttribute('aria-hidden','true');heading.append(dot,document.createTextNode(row.title));heading.title=row.title;
     const tone={approved:'is-info',rejected:'is-alert',on_time:'is-ok',done:'is-ok',attention:'is-warn',prioritize:'is-warn',today:'is-warn',soon:'is-info',overdue:'is-alert'};const bandKey=labels[row.deadline.band]?row.deadline.band:row.status;
-    const chips=el('div',undefined,'mt-chips');chips.append(el('span',labels[row.approval]||row.approval,('mt-chip '+(tone[row.approval]||'')).trim()),el('span',labels[row.deadline.band]||labels[row.status]||row.status,('mt-chip '+(tone[bandKey]||'')).trim()));
+    const chips=el('div',undefined,'mt-chips');const approvalText=labels[row.approval]||row.approval,bandText=labels[row.deadline.band]||labels[row.status]||row.status;chips.append(el('span',approvalText,('mt-chip '+(tone[row.approval]||'')).trim()));if(bandText!==approvalText)chips.append(el('span',bandText,('mt-chip '+(tone[bandKey]||'')).trim()));  // sem selo repetido
     article.append(heading,chips);
     if(row.details.simulation) chips.append(el('span','Exemplo simulado · revisão humana obrigatória','mt-chip is-warn'));
     const due=row.due_date?displayDate(row.due_date):row.due_at?new Date(row.due_at).toLocaleString('pt-BR',{timeZone:row.timezone}):'Sem data confirmada';
@@ -78,6 +78,7 @@
     form.elements.checklist.value=(active.details.checklist||[]).join('\n'); form.elements.reason.value='';
     Array.from(form.elements).forEach(field=>{if(field.name) field.disabled=!active.can_review && !['reason','status'].includes(field.name);});
     document.querySelectorAll('[data-review],[data-publish-one],[data-assign-me]').forEach(b=>b.disabled=!active.can_review);
+    const research=q('[data-activity-research]'); if(research){research.hidden=true;research.replaceChildren();if(active.details.origin==='radar_concorrente'&&window.PRMResearch)window.PRMResearch.render(active,research);}
     const evidence=q('[data-activity-evidence]'); evidence.replaceChildren(el('h3','Origem e evidências'));
     (active.details.original?.ambiguities||[]).forEach(t=>evidence.append(el('p',t)));
     if(active.details.original?.time_candidate) evidence.append(el('p',`Hora candidata: ${active.details.original.time_candidate}; duração estimada: ${active.details.original.duration_estimate_minutes||'não informada'} min. Não confirmada automaticamente.`));
@@ -184,7 +185,7 @@
   let alertCategory='';
   async function loadAlerts(){const target=q('[data-alerts-list]');if(!target)return;const result=await get('/alerts');
     const go=(text,href)=>{const a=el('a',text,'cc-btn');a.href=href;return a;};
-    const alertCard=a=>{const node=el('article',undefined,'mt-card mt-alert'+(a.read_at?' is-read':''));const tone={overdue:'is-alert',today:'is-warn',soon:'is-info'}[a.kind]||'';
+    const alertCard=a=>{const node=el('article',undefined,'mt-card mt-alert'+(a.read_at?' is-read':''));const tone={overdue:'is-alert',today:'is-warn',starts_soon:'is-warn',soon:'is-info'}[a.kind]||'';
       const chips=el('div',undefined,'mt-chips');if(a.category)chips.append(el('span',a.category,'mt-chip mt-category'));chips.append(el('span',labels[a.kind]||a.kind,('mt-chip '+tone).trim()));
       node.append(chips,el('h3',a.title));if(a.supplier_name)node.append(el('p',a.supplier_name,'mt-alert-supplier'));
       const actions=el('div',undefined,'mt-alert-actions'),sid=a.supplier_id?encodeURIComponent(a.supplier_id):'';
@@ -198,7 +199,8 @@
     ['',...categories].forEach(c=>{const b=button((c||'Todas')+' · '+result.items.filter(a=>!c||(a.category||'Prazos')===c).length,()=>{alertCategory=c;return loadAlerts();},'cc-btn');b.setAttribute('aria-pressed',String(alertCategory===c));filter.append(b);});
     const shown=result.items.filter(a=>!alertCategory||(a.category||'Prazos')===alertCategory);
     const order=[['overdue','Atrasados'],['today','Hoje'],['soon','Próximos'],['assigned','Atribuições e avisos']];const known=new Set(order.map(([k])=>k));
-    const groups=[...order,['other','Outros']].map(([key,title])=>[title,shown.filter(a=>key==='other'?!known.has(a.kind):a.kind===key)]).filter(([,items])=>items.length);
+    const group=a=>({starts_soon:'today',rescheduled:'assigned'})[a.kind]||a.kind;  // avisos da central de notificações
+    const groups=[...order,['other','Outros']].map(([key,title])=>[title,shown.filter(a=>key==='other'?!known.has(group(a)):group(a)===key)]).filter(([,items])=>items.length);
     target.replaceChildren(filter,...groups.map(([title,items])=>{const section=el('section',undefined,'mt-alert-group');const head=el('h3',undefined,'mt-alert-group-title');head.append(el('span',title),el('span',String(items.length),'mt-count'));const list=el('div',undefined,'mt-card-list');list.append(...items.map(alertCard));section.append(head,list);return section;}));}
   async function loadPlanner(){const root=q('[data-planner]');if(!root)return;const search=params(q('[data-planner-filters]')), summary=await get('/activities/overview?'+search);
     q('[data-deadline-bands]').replaceChildren(...Object.entries(summary.bands).map(([key,value])=>{const b=button('',()=>{band=band===key?'':key;bucket='';return loadPlanner();},'mt-deadline');b.dataset.band=key;b.setAttribute('aria-pressed',String(band===key));b.append(el('span',labels[key]),el('strong',value.count),el('small',value.percent.toLocaleString('pt-BR')+'%'));return b;}));

@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -13,7 +13,9 @@ from app.models.identity import User
 from app.models.suppliers import (Supplier, SupplierAIRun, SupplierContact, SupplierDeletionAudit,
                                   SupplierDocument, SupplierInteraction, SupplierTask)
 from app.services import suppliers as service
+from app.services import supplier_profile as profile
 from app.services import supplier_followups as followups
+from app.services import notifications
 from app.services.access import MANAGERS
 from app.services.security import secrets_match
 
@@ -67,6 +69,14 @@ class SupplierInput(Fields):
     products: str=''
     currency: str=''
     social_links: str=''
+    brands: str=''
+    # Vínculo opcional com a pesquisa que encontrou o fornecedor (tarefa do Planner + produtos do concorrente).
+    # Só vale na criação; não vira campo da ficha.
+    origin_activity_id: uuid.UUID|None=None
+    origin_radar_product_ids: list[uuid.UUID]=Field(default_factory=list,max_length=100)
+
+ORIGIN_FIELDS={'origin_activity_id','origin_radar_product_ids'}
+EXCLUDED={'name','stage','score','responsible_user_id',*ORIGIN_FIELDS}
 
 class ContactInput(Fields):
     name: str=Field(min_length=1,max_length=200)
@@ -123,11 +133,25 @@ def config(db:DbSession,auth:CurrentAuth):
     users=db.scalars(select(User).where(User.organization_id==auth.user.organization_id,User.active.is_(True)).order_by(User.name)).all()
     return {'stages':service.STAGES,'scores':service.SCORES,'categories':service.CATEGORIES,'user_id':str(auth.user.id),
             'manager':auth.user.role in MANAGERS,'can_delete':auth.user.role in MANAGERS,
-            'users':[{'id':str(u.id),'name':u.name} for u in users]}
+            'analysis_stage':service.ANALYSIS_STAGE,'active_base':service.ACTIVE_BASE,'can_approve':auth.user.role in MANAGERS,
+            'analysis_checks':service.ANALYSIS_CHECKS,'can_import':True,
+            'users':[{'id':str(u.id),'name':u.name} for u in users],'commercial':commercial_vocabulary(db,auth.user)}
+
+def commercial_vocabulary(db,user):
+    """Listas da ficha comercial + valores já usados na organização (região, fase, classificação) como sugestão."""
+    regions,phases,codes=set(),set(),set()
+    for (data,) in db.execute(select(Supplier.data).where(Supplier.organization_id==user.organization_id)):
+        c=(data or {}).get('commercial') or {}
+        if c.get('region'):regions.add(c['region'])
+        if c.get('phase'):phases.add(c['phase'])
+        if c.get('classification'):codes.add(c['classification'])
+    return profile.vocabulary(regions,phases,codes)
 
 @router.get('')
 def listing(db:DbSession,auth:CurrentAuth,q:str='',responsible_user_id:uuid.UUID|None=None,stage:str='',score:str='',category:str='',city:str='',uf:str='',
-            archive_status:Literal['active','archived','all']='active'):
+            archive_status:Literal['active','archived','all']='active',country_code:Annotated[str,Query(max_length=2)]='',
+            region:Annotated[str,Query(max_length=100)]='',bu:str='',importance:str='',relationship_status:str='',
+            classification:Annotated[str,Query(max_length=10)]=''):
     service.active(auth.user)
     query=select(Supplier).where(Supplier.organization_id==auth.user.organization_id).order_by(Supplier.updated_at.desc())
     if auth.user.role not in MANAGERS:query=query.where(Supplier.responsible_user_id==auth.user.id)
@@ -136,9 +160,15 @@ def listing(db:DbSession,auth:CurrentAuth,q:str='',responsible_user_id:uuid.UUID
     if responsible_user_id:query=query.where(Supplier.responsible_user_id==responsible_user_id)
     if stage:query=query.where(Supplier.stage==stage)
     if score:query=query.where(Supplier.score==score)
+    if bu and bu not in profile.BUS:raise HTTPException(422,'BU inválida.')
+    if relationship_status and relationship_status not in profile.STATUS:raise HTTPException(422,'Status do relacionamento inválido.')
+    if importance and importance not in {str(k) for k in profile.IMPORTANCE}:raise HTTPException(422,'Grau de importância inválido.')
+    commercial_filters={'country_code':country_code.upper(),'region':region,'bu':bu,'importance':importance,
+                        'relationship_status':relationship_status,'classification':classification}
     items=[s for s in db.scalars(query) if (not q or q.casefold() in (s.name+' '+s.data.get('cnpj','')).casefold())
            and (not category or category.casefold() in (s.data.get('category','')+' '+s.data.get('segment','')).casefold())
-           and (not city or city.casefold() in s.data.get('city','').casefold()) and (not uf or uf.casefold()==s.data.get('uf','').casefold())]
+           and (not city or city.casefold() in s.data.get('city','').casefold()) and (not uf or uf.casefold()==s.data.get('uf','').casefold())
+           and profile.matches(s,commercial_filters)]
     rows=[service.row(s) for s in items]
     # Internal supplier tasks only: no Planner/Activity writes or automatic alerts.
     pending=db.scalars(select(SupplierTask).where(SupplierTask.organization_id==auth.user.organization_id,
@@ -154,13 +184,19 @@ def listing(db:DbSession,auth:CurrentAuth,q:str='',responsible_user_id:uuid.UUID
 @router.post('',dependencies=WRITE)
 def create(body:SupplierInput,db:DbSession,auth:CurrentAuth):
     owner=validate_supplier(db,auth.user,body)
-    supplier=Supplier(organization_id=auth.user.organization_id,responsible_user_id=owner,name=body.name.strip(),stage=body.stage,score=body.score,
-                      data=body.model_dump(mode='json',exclude={'name','stage','score','responsible_user_id'}))
+    stage=service.initial_stage(auth.user,body.stage)  # vendedor: sempre Em análise; só a aprovação leva à Base ativa
+    supplier=Supplier(organization_id=auth.user.organization_id,responsible_user_id=owner,name=body.name.strip(),stage=stage,score=body.score,
+                      data=body.model_dump(mode='json',exclude=EXCLUDED))
+    if supplier.stage==service.ANALYSIS_STAGE:service.mark_analysis_start(supplier,auth.user)
     db.add(supplier);db.flush()
     if body.primary_contact:
         db.add(SupplierContact(supplier_id=supplier.id,organization_id=supplier.organization_id,actor_id=auth.user.id,
             data=ContactInput(name=body.primary_contact,is_primary=True).model_dump()))
-    service.audit(db,supplier,auth.user,'supplier_created',{'name':supplier.name});db.commit();db.refresh(supplier)
+    service.audit(db,supplier,auth.user,'supplier_created',{'name':supplier.name,'stage':supplier.stage})
+    if body.origin_activity_id or body.origin_radar_product_ids:
+        from app.services import commercial_flow
+        commercial_flow.link_supplier_origin(db,auth.user,supplier,body.origin_activity_id,body.origin_radar_product_ids)
+    db.commit();db.refresh(supplier)
     return service.row(supplier)
 
 @router.get('/{identifier}')
@@ -170,19 +206,70 @@ def detail(identifier:uuid.UUID,db:DbSession,auth:CurrentAuth):
     for key,model in [('contacts',SupplierContact),('tasks',SupplierTask),('documents',SupplierDocument),('history',SupplierInteraction)]:
         result[key]=[service.row(x) for x in db.scalars(select(model).where(model.supplier_id==identifier,model.organization_id==auth.user.organization_id).order_by(model.created_at.desc()))]
     result['upcoming']=followups.upcoming(db,auth.user,[supplier]).get(str(supplier.id))
+    result['planner_tasks']=planner_links(db,auth.user,supplier)
+    result['commercial_hints']={'programming':profile.programming_hint(((supplier.data or {}).get('commercial') or {}).get('programming'))}
     return result
+
+def planner_links(db,user,supplier):
+    """Itens do Planner ligados a este fornecedor (vínculo real details.supplier_id), com a mesma visibilidade do Planner."""
+    from sqlalchemy import inspect
+    from app.models.meetings import Activity
+    from app.services.meeting_activities import activity_query
+    if not inspect(db.connection()).has_table('activities'):return []   # instalação sem Planner
+    query=activity_query(user).where(Activity.details['supplier_id'].as_string()==str(supplier.id)).order_by(Activity.created_at.desc()).limit(50)
+    return [{'id':str(a.id),'title':a.title,'kind':(a.details or {}).get('planner_kind') or a.kind,'status':a.status,'approval':a.approval,
+             'due_date':a.due_date.isoformat() if a.due_date else (a.due_at.isoformat() if a.due_at else None),
+             'assignee_user_id':str(a.assignee_user_id) if a.assignee_user_id else None,'created_at':a.created_at.isoformat()} for a in db.scalars(query)]
+
+@router.get('/{identifier}/planner/candidatos')
+def planner_candidates(identifier:uuid.UUID,db:DbSession,auth:CurrentAuth,q:Annotated[str,Query(max_length=120)]=''):
+    """Tarefas abertas do Planner, visíveis para quem pede e ainda sem fornecedor, para associar a este fornecedor."""
+    from app.models.meetings import Activity
+    from app.services.meeting_activities import activity_query
+    from app.services.planner_hub import OPEN_ACTIVITY
+    service.scope(db,auth.user,identifier)
+    query=activity_query(auth.user).where(Activity.kind=='task',Activity.status.in_(OPEN_ACTIVITY),Activity.approval=='published',
+                                           Activity.details['supplier_id'].as_string().is_(None))
+    if q.strip():query=query.where(Activity.title.ilike('%'+q.strip().replace('%','\\%').replace('_','\\_')+'%',escape='\\'))
+    return {'items':[{'id':str(a.id),'title':a.title,'due_date':a.due_date.isoformat() if a.due_date else None}
+                     for a in db.scalars(query.order_by(Activity.created_at.desc()).limit(30))]}
+
+class PlannerLinkInput(Fields):
+    activity_id: uuid.UUID
+
+@router.post('/{identifier}/planner/vincular',dependencies=WRITE)
+def planner_link(identifier:uuid.UUID,body:PlannerLinkInput,db:DbSession,auth:CurrentAuth):
+    """Associa uma tarefa já existente do Planner a este fornecedor (vínculo real em details.supplier_id, auditado nos dois lados)."""
+    from app.services.meeting_activities import audit as planner_audit, get_activity
+    s=service.scope(db,auth.user,identifier,True)
+    if s.archived_at:raise HTTPException(409,'Fornecedor arquivado; restaure-o antes de associar tarefas.')
+    activity=get_activity(db,auth.user,body.activity_id,lock=True)
+    linked=(activity.details or {}).get('supplier_id')
+    if linked==str(s.id):return {'ok':True,'already_linked':True}
+    if linked:raise HTTPException(409,'Esta tarefa já está ligada a outro fornecedor.')
+    activity.details={**(activity.details or {}),'supplier_id':str(s.id),'supplier_name':s.name};activity.version+=1
+    planner_audit(db,auth.user,activity,'supplier_linked','Associada a fornecedor',{'supplier_id':str(s.id),'supplier_name':s.name})
+    service.audit(db,s,auth.user,'planner_task_linked',{'title':activity.title,'activity_id':str(activity.id)})
+    service.touch(s);db.commit();return {'ok':True}
 
 @router.put('/{identifier}',dependencies=WRITE)
 def update(identifier:uuid.UUID,body:SupplierInput,db:DbSession,auth:CurrentAuth):
     s=service.scope(db,auth.user,identifier,True);owner=validate_supplier(db,auth.user,body)
+    if body.origin_activity_id or body.origin_radar_product_ids:raise HTTPException(422,'O vínculo com a pesquisa só é definido na criação do fornecedor.')
+    service.check_transition(s,body.stage,auth.user)
+    entering=s.stage!=service.ANALYSIS_STAGE and body.stage==service.ANALYSIS_STAGE
     for key,new,event in [('stage',body.stage,'stage_changed'),('score',body.score,'score_changed'),('responsible_user_id',owner,'responsible_changed')]:
         old=getattr(s,key)
         if old!=new:service.audit(db,s,auth.user,event,{'before':str(old),'after':str(new)})
         setattr(s,key,new)
-    data=body.model_dump(mode='json',exclude={'name','stage','score','responsible_user_id'})
+    data=body.model_dump(mode='json',exclude=EXCLUDED)
     if any(s.data.get(k,'')!=data.get(k,'') for k in ('next_action','next_action_date','next_action_time')):service.audit(db,s,auth.user,'next_action_changed',{'title':body.next_action,'due_date':data['next_action_date'],'time':data['next_action_time']})
-    if s.data.get('last_interaction'):data['last_interaction']=s.data['last_interaction']
-    s.name=body.name.strip();s.data=data;service.audit(db,s,auth.user,'supplier_updated');service.touch(s);followups.refresh_supplier(db,s);db.commit();return service.row(s)
+    for key in service.SYSTEM_KEYS:  # avaliação, aprovação, origem, importação e ficha comercial são do sistema: a ficha não as apaga
+        if s.data.get(key):data[key]=s.data[key]
+    profile.sync_country_text(data,s.data or {})
+    s.name=body.name.strip();s.data=data
+    if entering:service.mark_analysis_start(s,auth.user)
+    service.audit(db,s,auth.user,'supplier_updated');service.touch(s);followups.refresh_supplier(db,s);db.commit();return service.row(s)
 
 class QuickUpdate(Fields):
     stage: str|None=None
@@ -199,6 +286,10 @@ def quick_update(identifier:uuid.UUID,body:QuickUpdate,db:DbSession,auth:Current
     if body.expected_stage is not None and body.expected_stage!=s.stage:
         raise HTTPException(409,'A etapa foi alterada por outra pessoa. Atualize e tente novamente.')
     if 'stage' in body.model_fields_set and body.stage not in service.STAGES:raise HTTPException(422,'Etapa inválida.')
+    entering=False
+    if 'stage' in body.model_fields_set:
+        service.check_transition(s,body.stage,auth.user)
+        entering=s.stage!=service.ANALYSIS_STAGE and body.stage==service.ANALYSIS_STAGE
     if 'score' in body.model_fields_set and body.score not in service.SCORES:raise HTTPException(422,'Score inválido.')
     if 'responsible_user_id' in body.model_fields_set:
         if body.responsible_user_id is None:raise HTTPException(422,'Responsável obrigatório.')
@@ -214,7 +305,94 @@ def quick_update(identifier:uuid.UUID,body:QuickUpdate,db:DbSession,auth:Current
         if 'next_action_time' in changed and changed['next_action_time'] is None:changed['next_action_time']=''
         if changed.get('next_action')=='':changed.update(next_action_date=None,next_action_time='')  # concluir/remover limpa prazo e horário
         s.data={**s.data,**changed};service.audit(db,s,auth.user,'next_action_changed',changed)
+    if entering:service.mark_analysis_start(s,auth.user)
     service.touch(s);followups.refresh_supplier(db,s);db.commit();return service.row(s)
+
+class CommercialInput(BaseModel):
+    """Ficha comercial: envio parcial (só os campos alterados). Vazio/null = ainda não avaliado."""
+    model_config=ConfigDict(extra='forbid',str_max_length=4000)
+    expected_updated_at: datetime
+    country_code: str|None=Field(default=None,max_length=2)
+    region: str|None=None
+    target_bus: list[str]|None=Field(default=None,max_length=5)
+    source_event: str|None=None
+    source_ref: str|None=None
+    classification: str|None=None
+    importance: int|None=None
+    giro_nicho: str|None=None
+    software: str|None=None
+    market_potential: str|None=None
+    programming: str|None=None
+    brazil_presence: str|None=None
+    partner_score: float|None=None
+    maturity: str|None=None
+    relationship_status: str|None=None
+    phase: str|None=None
+    next_actions: str|None=None
+    comments: str|None=None
+    segment: str|None=None
+    website: str|None=None
+    email: str|None=None
+
+@router.patch('/{identifier}/comercial',dependencies=WRITE)
+def commercial(identifier:uuid.UUID,body:CommercialInput,db:DbSession,auth:CurrentAuth):
+    """Atualiza a ficha comercial. Não muda etapa do Kanban, responsável, organização nem permissões."""
+    s=service.scope(db,auth.user,identifier,True);service.version_check(s,body.expected_updated_at)
+    if s.archived_at:raise HTTPException(409,'Fornecedor arquivado; restaure-o antes de editar.')
+    sent={k:v for k,v in body.model_dump(exclude_unset=True).items() if k!='expected_updated_at'}
+    if not sent:raise HTTPException(422,'Nada para atualizar.')
+    if isinstance(sent.get('partner_score'),float) and sent['partner_score'].is_integer():sent['partner_score']=int(sent['partner_score'])
+    if sent.get('country_code'):sent['country_code']=sent['country_code'].upper()
+    values,top=profile.validate_changes(sent)
+    changes=profile.apply(s,auth.user,values,top)
+    if not changes:return service.row(s)
+    service.audit(db,s,auth.user,'commercial_updated',profile.history_payload(changes))
+    service.touch(s);db.commit();db.refresh(s);return service.row(s)
+
+class AnalysisInput(Fields):
+    info_reviewed: bool|None=None
+    documents_reviewed: bool|None=None
+    owner_confirmed: bool|None=None
+    notes: str|None=Field(default=None,max_length=2000)
+
+@router.patch('/{identifier}/analise',dependencies=WRITE)
+def analysis(identifier:uuid.UUID,body:AnalysisInput,db:DbSession,auth:CurrentAuth):
+    """Checklist da avaliação (quem enxerga o fornecedor pode marcar; aprovar é só para gestor/desenvolvedor)."""
+    s=service.scope(db,auth.user,identifier,True)
+    if s.stage!=service.ANALYSIS_STAGE:raise HTTPException(409,'O fornecedor não está em análise.')
+    if s.archived_at:raise HTTPException(409,'Fornecedor arquivado.')
+    changes={k:v for k,v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if not changes:raise HTTPException(422,'Nada para atualizar.')
+    current=dict((s.data or {}).get('analysis') or {})
+    before={k:current.get(k) for k in changes}
+    current.update(changes);current['updated_at']=datetime.now(timezone.utc).isoformat();current['updated_by']=str(auth.user.id)
+    s.data={**s.data,'analysis':current}
+    service.audit(db,s,auth.user,'analysis_updated',{'before':None,'changes':changes,'previous':before})
+    service.touch(s);db.commit();db.refresh(s);return service.row(s)
+
+class ApprovalInput(Fields):
+    expected_updated_at: datetime
+    notes: str=Field(default='',max_length=2000)
+
+@router.post('/{identifier}/aprovar',dependencies=WRITE)
+def approve(identifier:uuid.UUID,body:ApprovalInput,db:DbSession,auth:CurrentAuth):
+    """Aprovação explícita: Em análise -> Base ativa. Registra quem aprovou e quando; nunca automática."""
+    if auth.user.role not in MANAGERS:raise HTTPException(403,'Somente gestores e desenvolvedores aprovam fornecedores para a Base ativa.')
+    s=service.scope(db,auth.user,identifier,True);service.version_check(s,body.expected_updated_at)
+    if s.archived_at:raise HTTPException(409,'Fornecedor arquivado; restaure-o antes de aprovar.')
+    if s.stage!=service.ANALYSIS_STAGE:raise HTTPException(409,'Somente fornecedores em análise podem ser aprovados.')
+    service.responsible(db,auth.user,s.responsible_user_id)  # responsável comercial precisa ser usuário ativo da organização
+    state=service.analysis_state(s)
+    if state['blocking']:raise HTTPException(422,{'code':'analysis_pending','message':'Conclua a avaliação antes de aprovar: '+', '.join(state['blocking'])+'.','pending':state['blocking']})
+    now=datetime.now(timezone.utc).isoformat()
+    approval={'approved_by':str(auth.user.id),'approved_by_name':auth.user.name,'approved_at':now,'notes':body.notes.strip(),
+              'responsible_user_id':str(s.responsible_user_id),'analysis':(s.data or {}).get('analysis') or {}}
+    service.audit(db,s,auth.user,'stage_changed',{'before':s.stage,'after':service.ACTIVE_BASE,'via':'approval'})
+    service.audit(db,s,auth.user,'supplier_approved',{'approved_by':auth.user.name,'approved_at':now,'notes':approval['notes']})
+    s.stage=service.ACTIVE_BASE;s.data={**s.data,'approval':approval}
+    from app.services import commercial_flow
+    commercial_flow.on_supplier_approved(db,auth.user,s)
+    service.touch(s);followups.refresh_supplier(db,s);db.commit();db.refresh(s);return service.row(s)
 
 @router.post('/{identifier}/archive',dependencies=WRITE)
 def archive(identifier:uuid.UUID,body:ArchiveInput,db:DbSession,auth:CurrentAuth):
@@ -255,13 +433,19 @@ def interaction(identifier:uuid.UUID,body:InteractionInput,db:DbSession,auth:Cur
 @router.post('/{identifier}/tasks',dependencies=WRITE)
 @router.put('/{identifier}/tasks/{task_id}',dependencies=WRITE)
 def task(identifier:uuid.UUID,body:TaskInput,db:DbSession,auth:CurrentAuth,task_id:uuid.UUID|None=None):
-    s=service.scope(db,auth.user,identifier,True);owner=body.assignee_user_id or auth.user.id
-    service.responsible(db,auth.user,owner)
+    s=service.scope(db,auth.user,identifier,True)
     t=child(db,auth.user,s,SupplierTask,task_id) if task_id else SupplierTask(supplier_id=s.id,organization_id=s.organization_id,actor_id=auth.user.id)
+    if task_id and body.assignee_user_id and body.assignee_user_id==t.assignee_user_id:  # editar sem trocar o responsável já definido
+        owner=service.responsible(db,auth.user,body.assignee_user_id).id
+    else:  # mesma regra do Planner: vendedor só atribui a si mesmo; gestor atribui a usuário ativo da organização
+        from app.services.planner_hub import eligible_assignee
+        owner=eligible_assignee(db,auth.user,body.assignee_user_id).id
     completed=(t.data or {}).get('completed_at') if (t.data or {}).get('status')=='concluida' else None
     t.assignee_user_id=owner;t.data=body.model_dump(mode='json',exclude={'assignee_user_id'})
     t.data['completed_at']=(completed or datetime.now(timezone.utc).isoformat()) if body.status=='concluida' else None
-    db.add(t);service.audit(db,s,auth.user,'task_completed' if body.status=='concluida' else 'task_updated' if task_id else 'task_created',{'title':body.title});service.touch(s);followups.refresh_supplier(db,s);db.commit();return service.row(t)
+    db.add(t);service.audit(db,s,auth.user,'task_completed' if body.status=='concluida' else 'task_updated' if task_id else 'task_created',{'title':body.title});service.touch(s);followups.refresh_supplier(db,s)
+    db.flush();notifications.sync_task_alerts(db,t,actor=auth.user)  # aviso a quem recebeu a tarefa (central de notificações)
+    db.commit();return service.row(t)
 
 def storage(settings):
     root=Path(settings.supplier_storage_dir).resolve();root.mkdir(parents=True,exist_ok=True);return root

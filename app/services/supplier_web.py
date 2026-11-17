@@ -41,6 +41,17 @@ class FetchError(RuntimeError):
     pass
 
 
+# NAT64 (RFC 6052/8215): o gateway traduz o IPv4 embutido, então esses prefixos podem alcançar a rede interna.
+NAT64_NETWORKS = (ipaddress.ip_network('64:ff9b::/96'), ipaddress.ip_network('64:ff9b:1::/48'))
+RESPONSE_DEADLINE_FACTOR = 2  # prazo absoluto por resposta = 2x o timeout de leitura configurado
+
+
+def response_deadline(client, clock=time.monotonic):
+    """Instante-limite para ler uma resposta inteira: o timeout do httpx vale por leitura, não pelo corpo todo."""
+    per_read = client.timeout.read or client.timeout.connect or 30
+    return clock() + RESPONSE_DEADLINE_FACTOR * per_read
+
+
 def resolve(host, port):
     return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
 
@@ -51,6 +62,8 @@ def public_ip(text):
     except ValueError:
         return False
     if ip.version == 6:
+        if any(ip in net for net in NAT64_NETWORKS):
+            return False
         if ip.ipv4_mapped:
             ip = ip.ipv4_mapped
         elif ip.sixtofour or ip.teredo or ip.is_site_local:
@@ -104,7 +117,8 @@ def normalize_url(raw):
         host = host.encode('idna').decode('ascii')
     except UnicodeError:
         raise Blocked('Domínio inválido.') from None
-    netloc = host if port is None else f'{host}:{port}'
+    shown = f'[{host}]' if ':' in host else host  # IPv6 literal: keep brackets so it is parsed (and blocked) correctly
+    netloc = shown if port is None else f'{shown}:{port}'
     return urlunsplit((parts.scheme.lower(), netloc, parts.path or '/', parts.query, ''))
 
 
@@ -316,7 +330,7 @@ def link_score(url, label):
     return max((weight for word, weight in KEYWORDS.items() if word in target), default=0)
 
 
-def fetch(client, url, max_bytes):
+def fetch(client, url, max_bytes, clock=time.monotonic):
     """GET with manual, re-validated redirects. Returns (final_url, html) or raises Blocked/FetchError."""
     for _ in range(6):
         url = check_url(url)
@@ -332,7 +346,10 @@ def fetch(client, url, max_bytes):
                 if 'html' not in kind and 'xml' not in kind:
                     raise FetchError('Conteúdo não é HTML')
                 chunks, size = [], 0
+                deadline = response_deadline(client, clock)
                 for chunk in response.iter_bytes():
+                    if clock() > deadline:  # servidor "gota a gota" não segura a thread indefinidamente
+                        raise FetchError('Tempo esgotado')
                     size += len(chunk)
                     chunks.append(chunk)
                     if size >= max_bytes:

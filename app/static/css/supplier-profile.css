@@ -1,0 +1,42 @@
+/* Ficha comercial do fornecedor (aba "Ficha comercial" do detalhe). Só tokens --cc-*: tema claro/escuro herdados. */
+.tab-ficha-comercial{display:flex;flex-direction:column;gap:.9rem}
+.spf-intro{display:flex;flex-direction:column;gap:.2rem;padding:.75rem .9rem;border:1px solid var(--cc-line,#64748b30);border-radius:var(--cc-radius-md,12px);background:var(--cc-surface-2,#f7f8fa)}
+.spf-intro p{margin:0;color:var(--cc-ink-2,#334155);font-size:.82rem}.spf-intro small{color:var(--cc-ink-3,#64748b);font-size:.74rem}
+.spf-section{padding:.95rem 1rem 1rem;border:1px solid var(--cc-line,#64748b30);border-radius:var(--cc-radius-md,12px);background:var(--cc-surface,#fff)}
+.spf-section>header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.25rem .75rem;margin-bottom:.7rem}
+.spf-section>header h4{margin:0;font-size:.9rem}.spf-section>header small{color:var(--cc-ink-3,#64748b);font-size:.74rem}
+.spf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem .9rem}
+#suppliers .spf-field{display:flex;flex-direction:column;gap:.28rem;min-width:0}
+.spf-field.is-wide{grid-column:1/-1}
+.spf-field>span{color:var(--cc-ink-3,#64748b);font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+.spf-field input,.spf-field select,.spf-field textarea{width:100%;min-height:2.35rem;border-radius:8px}
+.spf-field textarea{min-height:4.5rem;resize:vertical}
+.spf-field input:disabled{background:var(--cc-surface-2,#f1f5f9);color:var(--cc-ink-2,#334155);cursor:default}
+.spf-help{color:var(--cc-ink-3,#64748b);font-size:.72rem;line-height:1.35}
+.spf-chips{display:flex;flex-wrap:wrap;gap:.4rem}
+#suppliers .spf-chip{display:inline-flex;flex-direction:row;align-items:center;gap:.35rem;min-height:2.1rem;padding:.25rem .65rem;border:1px solid var(--cc-line,#64748b40);border-radius:999px;background:var(--cc-surface,#fff);font-size:.8rem;cursor:pointer}
+#suppliers .spf-chip:has(input:checked){border-color:var(--cc-primary,#2563eb);background:var(--cc-primary-soft,#eff6ff);color:var(--cc-primary,#2563eb);font-weight:650}
+.spf-chip input{margin:0}
+.spf-original{grid-column:1/-1;padding:.6rem .8rem;border-left:3px solid var(--cc-warn,#c79244);border-radius:6px;background:var(--cc-surface-2,#f7f8fa);font-size:.78rem}
+.spf-original ul{margin:.3rem 0 0;padding-left:1.1rem}
+.spf-save{position:sticky;bottom:-2rem;z-index:2;display:flex;align-items:center;justify-content:flex-end;gap:.75rem;margin:0 -.25rem;padding:.7rem .25rem;border-top:1px solid var(--cc-line,#64748b30);background:var(--cc-surface,#fff)}
+.spf-error{flex:1;margin:0;color:var(--cc-alert,#b42318);font-size:.8rem}
+.spf-tasks{display:flex;flex-direction:column;gap:.35rem;margin:0 0 .7rem;padding:0;list-style:none}
+.spf-tasks li{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.5rem .7rem;border:1px solid var(--cc-line,#64748b25);border-radius:8px}
+.spf-tasks li small{color:var(--cc-ink-3,#64748b);font-size:.74rem;white-space:nowrap}
+.spf-quick{display:flex;flex-wrap:wrap;gap:.4rem}.spf-quick button{min-height:2.1rem;padding:.3rem .65rem;font-size:.76rem}
+.spf-composer{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem;margin-top:.8rem;padding:.85rem;border:1px solid var(--cc-primary,#2563eb55);border-radius:var(--cc-radius-md,12px);background:var(--cc-primary-soft,#eff6ff)}
+.spf-composer label{display:flex;flex-direction:column;gap:.25rem}.spf-composer label:first-child,.spf-composer>input[type=search],.spf-composer>ul,.spf-composer .spf-error{grid-column:1/-1}
+.spf-history{display:flex;flex-direction:column;gap:.45rem;margin:0 0 .6rem;padding:0;list-style:none}
+.spf-history li{display:flex;flex-direction:column;padding-left:.7rem;border-left:2px solid var(--cc-line-strong,#94a3b8)}
+.spf-history li strong{font-size:.82rem;font-weight:600}.spf-history li small{color:var(--cc-ink-3,#64748b);font-size:.72rem}
+/* Situação comercial no cabeçalho da ficha (os cards do Kanban não mudam). */
+.spf-head-chips{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.35rem}
+.spf-head-chip{display:inline-flex;align-items:center;padding:.1rem .5rem;border:1px solid var(--cc-line,#64748b40);border-radius:999px;background:var(--cc-surface-2,#f1f5f9);color:var(--cc-ink-2,#334155);font-size:.72rem;font-weight:650}
+.spf-head-chip.status-em_andamento{border-color:color-mix(in srgb,var(--cc-ok,#2f8a57) 45%,transparent);color:var(--cc-ok,#2f8a57)}
+.spf-head-chip.status-inicio{border-color:color-mix(in srgb,var(--cc-primary,#2563eb) 45%,transparent);color:var(--cc-primary,#2563eb)}
+.spf-head-chip.status-parado{border-color:color-mix(in srgb,var(--cc-alert,#b42318) 45%,transparent);color:var(--cc-alert,#b42318)}
+.spf-head-chip.status-pausado,.spf-head-chip.status-novo{border-color:color-mix(in srgb,var(--cc-warn,#b7791f) 45%,transparent);color:var(--cc-warn,#b7791f)}
+.spf-head-chip.importance-1,.spf-head-chip.importance-2{background:var(--cc-primary-soft,#eff6ff);color:var(--cc-primary,#2563eb)}
+.spf-head-chip.classification{font-family:var(--cc-mono,ui-monospace,monospace);letter-spacing:.04em}
+@media(max-width:700px){.spf-grid,.spf-composer{grid-template-columns:1fr}.spf-save{flex-direction:column;align-items:stretch}.spf-tasks li{flex-direction:column;align-items:flex-start}}

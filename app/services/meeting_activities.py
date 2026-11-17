@@ -71,21 +71,76 @@ def audit(db, user, activity, action, reason, changes):
                          actor_id=user.id, action=action, reason=reason, changes=changes))
 
 
-def sync_alerts(db, activity, now=None):
+# Avisos da central de notificações (mesmo registro de Meus alertas). "cancelled" é aviso pontual: não depende de
+# condição e só sai das não lidas quando lido; os demais são resolvidos quando a condição deixa de existir.
+STARTS_SOON_MINUTES = 15
+INFO_KINDS = frozenset({"cancelled"})
+
+
+def aware(value):
+    return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def starts_soon(activity, now):
+    """Reunião com horário que começa nos próximos 15 minutos."""
+    if activity.kind != "event" or not activity.due_at:
+        return False
+    return 0 <= (aware(activity.due_at) - now).total_seconds() <= STARTS_SOON_MINUTES * 60
+
+
+def first_kind(activity, existing):
+    """Prazo/horário alterado para a mesma pessoa vira "rescheduled" (reagendada), não uma nova atribuição.
+
+    O tipo já registrado para a versão atual do prazo é mantido: avisos criados antes desta regra (um "assigned" numa
+    versão posterior a outra) não são trocados por um "rescheduled" novo e não lido no primeiro ciclo do worker.
+    """
+    mine = [a for a in existing if a.recipient_id == activity.assignee_user_id and a.kind in {"assigned", "rescheduled"}]
+    current = next((a.kind for a in mine if a.deadline_version == activity.deadline_version), None)
+    if current:
+        return current
+    return "rescheduled" if any(a.deadline_version < activity.deadline_version for a in mine) else "assigned"
+
+
+def cancelled_notice(activity, existing, eligible, actor, now):
+    """Reunião futura cancelada por outra pessoa: avisa o responsável uma vez, na transição (havia aviso ativo)."""
+    if activity.kind != "event" or activity.status != "cancelled" or not eligible or actor is None or actor.id == activity.assignee_user_id:
+        return False
+    if (activity.due_at and aware(activity.due_at) < now) or (activity.due_date and activity.due_date < now.date()):
+        return False
+    mine = [a for a in existing if a.recipient_id == activity.assignee_user_id]
+    return (any(not a.resolved and a.kind not in INFO_KINDS for a in mine)
+            and not any(a.kind == "cancelled" and a.deadline_version == activity.deadline_version for a in mine))
+
+
+def sync_alerts(db, activity, now=None, actor=None):
     now = now or datetime.now(timezone.utc)
     existing = db.scalars(select(ActivityAlert).where(ActivityAlert.activity_id == activity.id)).all()
     state = deadline(activity, now)
     kind = "overdue" if state["band"] == "overdue" else "today" if state.get("days") == 0 else "soon" if state["band"] in {"attention", "prioritize"} else "no_deadline" if state["band"] in {"no_deadline", "unconfirmed"} else None
     assignee = db.get(User, activity.assignee_user_id) if activity.assignee_user_id else None
-    active = (activity.approval == "published" and activity.status not in {"done", "cancelled"}
-              and not activity.details.get("simulation") and assignee and assignee.active
-              and assignee.organization_id == activity.organization_id)
+    eligible = bool(not activity.details.get("simulation") and assignee and assignee.active
+                    and assignee.organization_id == activity.organization_id)
+    active = activity.approval == "published" and activity.status not in {"done", "cancelled"} and eligible
+    # Card em revisão destinado a quem pode revisá-lo (curador ou gestor): aviso "review" até a decisão.
+    reviewing = (activity.approval == "draft" and activity.status not in {"done", "cancelled"} and eligible
+                 and can_review(assignee, activity))
     # Follow-up automático de fornecedor: um único alerta por item (o do prazo; sem faixa de prazo, "atribuição").
-    kinds = [kind or "assigned"] if activity.details.get("automation") else ["assigned", kind]
+    if activity.details.get("automation"):
+        kinds = [kind or "assigned"]
+    elif reviewing:
+        kinds = ["review"]
+    else:
+        kinds = [first_kind(activity, existing), kind] + (["starts_soon"] if starts_soon(activity, now) else [])
+    notice = cancelled_notice(activity, existing, eligible, actor, now)
     for alert in existing:
-        if not active or alert.deadline_version != activity.deadline_version or alert.recipient_id != activity.assignee_user_id or alert.kind not in kinds:
+        if alert.kind in INFO_KINDS:
+            continue
+        if not (active or reviewing) or alert.deadline_version != activity.deadline_version or alert.recipient_id != activity.assignee_user_id or alert.kind not in kinds:
             alert.resolved = True
-    if not active:
+    if notice:
+        db.add(ActivityAlert(organization_id=activity.organization_id, activity_id=activity.id, recipient_id=activity.assignee_user_id,
+                             deadline_version=activity.deadline_version, kind="cancelled"))
+    if not (active or reviewing):
         return
     for alert_kind in kinds:
         match = next((a for a in existing if a.deadline_version == activity.deadline_version
@@ -142,7 +197,7 @@ def edit_activity(db, user, activity, payload):
         activity.approval = "draft"
     activity.details = {**activity.details, "edited_by_human": True}
     audit(db, user, activity, "edit", payload.reason, {"before": before, "after": serialize(activity)})
-    sync_alerts(db, activity)
+    sync_alerts(db, activity, actor=user)
 
 
 def review(db, user, activity, decision, expected, reason):
@@ -156,6 +211,7 @@ def review(db, user, activity, decision, expected, reason):
     activity.approval = decision
     activity.version += 1
     audit(db, user, activity, decision, reason, {})
+    sync_alerts(db, activity, actor=user)  # decisão tomada: o aviso de revisão deixa de valer
 
 
 def publish(db, user, selections):

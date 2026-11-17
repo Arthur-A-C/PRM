@@ -36,7 +36,9 @@
   {% if title in ('Cadastro via API', 'Resolução de Imagens', 'Publicação em Lote', 'Geração em Lote') %}<link rel="stylesheet" href="{{ url_for('static', path='/css/local-files.css') }}?v=20261022-1">{% endif %}
   {% if title == 'Cadastro via API' %}<link rel="stylesheet" href="{{ url_for('static', path='/css/store-registration.css') }}?v=20261021-2">{% endif %}
   {# Design system: tokens únicos e componentes compartilhados. Sempre por último. #}
-  <link rel="stylesheet" href="{{ url_for('static', path='/css/prm-system.css') }}?v=20261028-ux3">
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/prm-system.css') }}?v=20261028-notify1">
+  {# PRM 2026: camada premium de apresentação (tokens refinados, shell, componentes). Última de todas. #}
+  <link rel="stylesheet" href="{{ url_for('static', path='/css/prm-premium.css') }}?v=20261029-v3g">
 </head>
 
 <body>

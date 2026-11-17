@@ -18,7 +18,10 @@
       const result = item[apiName];
       card.querySelector(`[data-${selector}-status]`).textContent =
         `${result.authenticated ? "Autenticação confirmada" : "Autenticação não confirmada"} — ${result.message || "Não testado"}`;
+      // Estado visual da verificação (só apresentação): confirmada, não confirmada ou ainda não testada.
+      card.querySelector(`[data-${selector}-status]`).closest(".store-check").dataset.state = !item.checked_at ? "unknown" : result.authenticated ? "ok" : "fail";
     }
+    card.dataset.state = !item.checked_at ? "unknown" : item.woocommerce.authenticated && item.wordpress.authenticated ? "ok" : "fail";
     const list = card.querySelector("[data-permissions]"); list.replaceChildren();
     for (const [name,value] of Object.entries(item.wordpress.permissions || {})) {
       const dt = document.createElement("dt"), dd = document.createElement("dd");

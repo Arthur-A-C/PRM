@@ -1,4 +1,5 @@
 """Administrative account creation links, never public privilege selection."""
+import logging
 import re
 from typing import Literal
 
@@ -9,7 +10,7 @@ from app.dependencies import AppSettings, CurrentAuth, DbSession
 from app.models import User
 from app.routers.pages import render_shell
 from app.services.access import require_management
-from app.services.security import hash_password, normalize_email, secrets_match
+from app.services.security import hash_password, normalize_email, secrets_match, validate_new_password
 
 router = APIRouter(tags=["contas"])
 Role = Literal["desenvolvedor", "gestor", "vendedor"]
@@ -28,11 +29,15 @@ def account_create(role: Role, request: Request, settings: AppSettings,
                    password: str = Form(default=""),
                    csrf_token: str = Form(default="")):
     require_management(auth.user)
+    if role == "desenvolvedor" and auth.user.role != "desenvolvedor":
+        raise HTTPException(403, "Somente um desenvolvedor pode criar contas de desenvolvedor.")
     if not csrf_token or not secrets_match(auth.login_session.csrf_hash, csrf_token):
         raise HTTPException(403, "Token CSRF inválido.")
     name, email = name.strip(), normalize_email(email)
-    if not 6 <= len(password) <= 1024:
-        raise HTTPException(422, "A senha deve ter entre 6 e 1024 caracteres.")
+    try:
+        validate_new_password(password, settings.password_min_length)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     if not name or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(422, "Informe nome e e-mail válidos.")
     user = User(name=name, email=email, password_hash=hash_password(password),
@@ -44,5 +49,6 @@ def account_create(role: Role, request: Request, settings: AppSettings,
         db.rollback()
         raise HTTPException(409, "Não foi possível cadastrar: e-mail já utilizado ou vínculo inválido.") from None
     # Never log or return the submitted password/hash. No automatic login as the new user.
+    logging.getLogger("prm.audit").info("account_created user=%s role=%s by=%s", user.id, role, auth.user.id)
     from fastapi.responses import RedirectResponse
     return RedirectResponse(f"/contas/criar/{role}?criada=1", status_code=303)

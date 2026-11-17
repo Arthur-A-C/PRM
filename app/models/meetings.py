@@ -2,7 +2,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Index, CheckConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Index, CheckConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base, UUIDPrimaryKeyMixin, TimestampMixin
 
@@ -104,10 +104,22 @@ class ActivityAudit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class ActivityAlert(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Aviso por destinatário (Meus alertas e central de notificações). Alvo: uma atividade OU uma tarefa de fornecedor.
+
+    `read_at` é o controle de leitura por pessoa; `resolved` diz se a condição ainda existe. Lido não é concluído.
+    """
     __tablename__ = "activity_alerts"
-    __table_args__ = (UniqueConstraint("activity_id", "deadline_version", "kind", "recipient_id", name="uq_activity_alert_identity"),)
+    __table_args__ = (
+        UniqueConstraint("activity_id", "deadline_version", "kind", "recipient_id", name="uq_activity_alert_identity"),
+        CheckConstraint("activity_id IS NOT NULL OR supplier_task_id IS NOT NULL", name="alert_target"),
+        Index("uq_activity_alert_task_identity", "supplier_task_id", "kind", "recipient_id", unique=True,
+              postgresql_where=text("supplier_task_id IS NOT NULL"), sqlite_where=text("supplier_task_id IS NOT NULL")),
+        Index("ix_activity_alert_inbox", "recipient_id", "resolved", "created_at"),
+    )
     organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
-    activity_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("activities.id"), index=True)
+    activity_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("activities.id"), index=True)
+    # FK com ON DELETE CASCADE só no banco (migração 0019): a 0009 cria esta tabela a partir do modelo, antes de supplier_tasks existir.
+    supplier_task_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
     recipient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
     deadline_version: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(30))

@@ -19,6 +19,11 @@ class Settings(BaseSettings):
 
     app_name: str = "PRM"
     supplier_storage_dir: str = "data/suppliers"
+    # Central de Exportações: arquivos gerados em segundo plano, baixados só por quem pediu e apagados ao expirar.
+    export_storage_dir: str = "data/exports/central"
+    export_retention_hours: int = Field(default=24, ge=1, le=168)
+    export_max_rows_per_dataset: int = Field(default=500_000, ge=1000, le=5_000_000)
+    export_max_active_jobs_per_user: int = Field(default=2, ge=1, le=10)
     # Follow-up automático de fornecedores (worker de alertas). Prazos em dias corridos; ver app/services/supplier_followups.py.
     supplier_followup_inactive_days: int = Field(default=3, ge=1, le=90)
     supplier_waiting_reply_days: int = Field(default=5, ge=1, le=90)
@@ -52,7 +57,7 @@ class Settings(BaseSettings):
     organization_timezone: str = "America/Sao_Paulo"
     max_upload_mib: int = Field(default=20, ge=1, le=100)
     max_import_rows: int = Field(default=50_000, ge=1, le=500_000)
-    catalog_upload_mib: int = Field(default=50, ge=1, le=100)
+    catalog_upload_mib: int = Field(default=50, ge=1, le=1024)
     meeting_storage_dir: str = "data/meetings"
     meeting_text_max_bytes: int = Field(default=2097152, ge=1024)
     meeting_ai_provider: str = "anthropic"
@@ -95,6 +100,50 @@ class Settings(BaseSettings):
     github_timeout_seconds: int = Field(default=20, ge=5, le=120)
     # Commit running in production, set at deployment. Only this proves "implantado".
     deployed_commit: str = ""
+    # Exposição na internet. A documentação interativa (/docs, /redoc, /openapi.json) lista todas as rotas
+    # internas: fica desligada por padrão e só deve ser ligada em desenvolvimento.
+    api_docs_enabled: bool = False
+    # Nomes de host aceitos no cabeçalho Host, separados por vírgula (ex.: "prm.empresa.com.br"). Vazio = sem
+    # verificação (uso local). 127.0.0.1/localhost são sempre aceitos para o healthcheck dentro do contêiner.
+    allowed_hosts: str = ""
+    # Limite de tentativas de login erradas dentro da janela (conta+IP, IP e conta de qualquer IP); ver login_throttle.
+    login_window_minutes: int = Field(default=15, ge=1, le=1440)
+    login_max_failures_per_account: int = Field(default=5, ge=1, le=100)
+    login_max_failures_per_ip: int = Field(default=20, ge=1, le=1000)
+    login_max_failures_global: int = Field(default=50, ge=5, le=10000)
+    # Tamanho mínimo das senhas novas (contas existentes continuam entrando com a senha atual).
+    password_min_length: int = Field(default=12, ge=8, le=128)
+    # Contas antigas com senha abaixo do mínimo: o login correto não abre sessão e leva à troca obrigatória.
+    enforce_password_policy_on_login: bool = True
+    # Radar de Produtos: coleta pública limitada, sem busca geral/IA por padrão.
+    radar_max_products: int = Field(default=50, ge=1, le=50)
+    radar_fetch_timeout_seconds: int = Field(default=15, ge=3, le=60)
+    radar_page_max_bytes: int = Field(default=2_000_000, ge=50_000, le=5_000_000)
+    radar_sitemap_max_bytes: int = Field(default=5_000_000, ge=50_000, le=20_000_000)
+    radar_max_rate_delay_seconds: int = Field(default=10, ge=0, le=60)
+    # Fontes "catálogo de fabricante" (coleta completa do catálogo público de um fabricante, sem baixar arquivos).
+    radar_catalog_max_products: int = Field(default=3000, ge=1, le=20000)
+    radar_catalog_max_pages: int = Field(default=2500, ge=10, le=20000)
+    radar_catalog_retries: int = Field(default=2, ge=0, le=5)
+    radar_worker_poll_seconds: int = Field(default=5, ge=1, le=60)
+    radar_ai_enabled: bool = False
+    radar_ai_model: str = ""
+    radar_ai_max_calls_per_search: int = Field(default=5, ge=0, le=20)
+    radar_ai_max_output_tokens: int = Field(default=2000, ge=256, le=8000)
+    radar_brave_api_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    # Descoberta automática (Radar 2.0): limites de custo e de cortesia. Cada consulta Brave é uma requisição paga.
+    radar_brave_max_queries_per_search: int = Field(default=8, ge=1, le=30)
+    radar_brave_daily_query_limit: int = Field(default=60, ge=0, le=2000)
+    radar_brave_results_per_query: int = Field(default=20, ge=5, le=20)
+    radar_brave_timeout_seconds: int = Field(default=15, ge=3, le=60)
+    # Só para a estimativa exibida antes de iniciar (conferir o preço vigente no painel da Brave).
+    radar_brave_cost_per_request_usd: float = Field(default=0.005, ge=0, le=1)
+    radar_discovery_cache_seconds: int = Field(default=86_400, ge=0, le=604_800)
+    radar_max_pages_per_domain: int = Field(default=4, ge=1, le=20)
+    radar_max_domains_per_search: int = Field(default=25, ge=1, le=100)
+    radar_max_search_seconds: int = Field(default=900, ge=60, le=3600)
+    # Domínios nossos (lojas próprias) que nunca devem ser tratados como concorrentes; separados por vírgula.
+    radar_excluded_domains: str = ""
 
 
 @lru_cache

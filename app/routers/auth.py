@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 
 from app.dependencies import AppSettings, CurrentAuth, DbSession
 from app.schemas.auth import LoginRequest, UserResponse
 from app.services.auth import authenticate, create_login_session
+from app.services import login_throttle
 from app.services.security import secrets_match
 
 
@@ -41,16 +42,33 @@ def clear_auth_cookies(response: Response, settings: AppSettings) -> None:
 @router.post("/login", response_model=UserResponse)
 def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: DbSession,
     settings: AppSettings,
 ) -> UserResponse:
+    wait = login_throttle.retry_after(db, settings, payload.email, login_throttle.client_ip(request))
+    if wait:
+        login_throttle.record(db, request, payload.email, "blocked")
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Muitas tentativas sem sucesso. Tente novamente mais tarde.",
+            headers={"Retry-After": str(wait)},
+        )
     user = authenticate(db, payload.email, payload.password)
     if user is None:
+        login_throttle.record(db, request, payload.email, "failure")
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="E-mail ou senha inválidos.",
         )
+    login_throttle.record(db, request, payload.email, "success", user.id)
+    if settings.enforce_password_policy_on_login and len(payload.password) < settings.password_min_length:
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Senha fora da política de segurança; troque-a em /conta/senha.")
     created = create_login_session(db, user, settings)
     db.commit()
     set_auth_cookies(response, created.raw_token, created.raw_csrf, settings)

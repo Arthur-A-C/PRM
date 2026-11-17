@@ -17,16 +17,31 @@ def test_compose_is_isolated_and_has_all_workers():
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     services = config["services"]
     assert config["networks"]["isolated"]["internal"] is True
-    assert services["gateway"]["ports"] == ["127.0.0.1:${PRM_DOCKER_PORT:-8001}:8000"]
-    assert "ports" not in services["api"]
-    assert "ports" not in services["db"]
+    # Só o gateway publica portas, e só 80/443 (HTTPS pelo Caddy).
+    assert [p.rsplit(":", 1)[-1] for p in services["gateway"]["ports"]] == ["80", "443", "443/udp"]
+    assert [name for name, s in services.items() if "ports" in s] == ["gateway"]
     assert services["db"]["volumes"] == ["postgres:/var/lib/postgresql"]
+    assert "${PRM_DB_PASSWORD:?" in services["db"]["environment"]["POSTGRES_PASSWORD"]
+    with_store_credentials = set()
     for name in ("api", "worker-registration", "worker-removal", "worker-datasheets", "worker-alerts"):
         service = services[name]
+        env = service["environment"]
         assert "env_file" not in service
-        assert service["environment"]["PRM_DATABASE_URL"].endswith("@db:5432/prm_docker")
-        assert service["environment"]["PRM_PUBLISH_ENABLED"] == "false"
+        assert env["PRM_DATABASE_URL"].endswith("@db:5432/prm_docker") and "${PRM_DB_PASSWORD:?" in env["PRM_DATABASE_URL"]
+        assert env["PRM_PUBLISH_ENABLED"] == "${PRM_PUBLISH_ENABLED:-false}"
+        assert env["PRM_REMOVAL_PRODUCTION_ALLOWED"] == "${PRM_REMOVAL_PRODUCTION_ALLOWED:-false}"
+        assert env["PRM_SESSION_COOKIE_SECURE"] == "true" and env["PRM_ENVIRONMENT"] == "production"
+        assert service["cap_drop"] == ["ALL"] and "no-new-privileges:true" in service["security_opt"]
+        assert service["mem_limit"] and service["pids_limit"]
         assert all(not v.startswith((".", "/", "C:")) for v in service["volumes"])
+        if "CHOICE_WC_SECRET" in env:
+            with_store_credentials.add(name)
+    assert with_store_credentials == {"api", "worker-registration", "worker-removal"}
+    assert services["api"]["environment"]["FORWARDED_ALLOW_IPS"] == "${PRM_GATEWAY_IP:-172.16.250.10}"
+    radar = services["worker-radar"]
+    assert radar["read_only"] is True and radar["networks"] == ["isolated", "radar-egress"]
+    assert radar["environment"]["PRM_DATABASE_URL"].startswith("postgresql+psycopg://prm_radar:")
+    assert not any(k.startswith(("CHOICE_", "SAG_", "PORTWELL_")) for k in radar["environment"])
 
 
 def test_migration_refuses_production():

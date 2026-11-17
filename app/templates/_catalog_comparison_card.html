@@ -1,0 +1,22 @@
+{# Resumo da última execução do comparador de catálogos (Portwell/Choice × Eco/Dimensional). Só agregados: nenhum preço. #}
+{% set s = cmp_summary %}
+{% macro n(v) %}{{ '{:,}'.format(v|default(0)).replace(',', '.') }}{% endmacro %}
+<{{ 'article' if compact else 'section' }} class="panel prm-overview-card cmp-dash-card" data-overview-block="catalog-comparison" aria-label="Comparação de catálogos">
+  <header><h2>Comparação de catálogos × concorrentes</h2><a href="/comparador/catalogos">Abrir comparador</a></header>
+  <div data-body>
+    <p class="prm-overview-line"><span class="prm-badge is-ok">Análise publicada</span> {{ s.concluida }} · {{ n(s.registros) }} registros com estado final</p>
+    <p class="prm-overview-muted">Nossa base: {{ n(s.proprios) }} (Portwell {{ n(s.fontes.portwell) }} · Choice {{ n(s.fontes.choice) }}) · Concorrência: {{ n(s.externos) }} (Eco {{ n(s.fontes.eco) }} · Dimensional {{ n(s.fontes.dimensional) }})</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.5rem;margin:.6rem 0">
+      <div><strong style="font-size:1.15rem">{{ n(s.candidatos) }}</strong><br><small class="prm-overview-muted">pares candidatos a revisar</small></div>
+      <div><strong style="font-size:1.15rem">{{ n(s.inconclusivos) }}</strong><br><small class="prm-overview-muted">concorrentes inconclusivos (dados faltantes)</small></div>
+      <div><strong style="font-size:1.15rem">{{ n(s.lacunas) }}</strong><br><small class="prm-overview-muted">possíveis lacunas a investigar</small></div>
+      <div><strong style="font-size:1.15rem">{{ n(s.preco_comparavel) }}</strong><br><small class="prm-overview-muted">pares com preço comparável</small></div>
+      <div><strong style="font-size:1.15rem">{{ n(s.pendencias) }}</strong><br><small class="prm-overview-muted">dados a verificar ({{ n(s.pendencias_altas) }} de severidade alta)</small></div>
+    </div>
+    {% if s.principais %}
+    <p class="prm-overview-muted"><strong>Principais dados a verificar:</strong>
+      {% for t in s.principais %}{{ t.rotulo }} ({{ n(t.registros) }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+    <p class="prm-overview-links"><a href="/comparador/catalogos">Visão geral</a><a href="/comparador/catalogos#issues">Dados a verificar</a><a href="/comparador/catalogos#queue">Fila de revisão</a><a href="/comparador/catalogos#families">Famílias e perfis</a></p>
+  </div>
+</{{ 'article' if compact else 'section' }}>

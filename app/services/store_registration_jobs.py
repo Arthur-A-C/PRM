@@ -18,6 +18,7 @@ from app.services.store_publish import MIMES, PublishSettings, StagingPublisher,
 from app.services.store_registration_plan import (prepare_files, file_plan, stale_supplier_datasheet, store_limit_check,
                                                    normalize_scope, main_options, scoped_images, scoped_file_plan,
                                                    classify_by_index, rule_images, folder_inventory)
+from app.services.product_image_limits import validate_product_image_count
 from app.services.registration_files import find_product_folder
 from app.services.registration_woo_api import WooClient, credentials_for
 from app.services.datasheet_batches import relative_name, identify_product_folders
@@ -492,7 +493,7 @@ def process_one(jobs, settings, transport=None, *, batch=None, sku=None, session
             selected=([files["main_image"]] if files["main_image"] else [])+files["gallery"]
             images=[{"path":str(p),"role":"main_image" if n==0 else "gallery",**file_info(p,jobs.policy.max_file_mib)}
                     for n,p in enumerate(selected)]
-            if len(images)>20: raise ValueError("Limite de 20 imagens por produto.")
+            validate_product_image_count(len(images))
             # Formats not homologated for upload (e.g. .step/.dwg/.rar) are reported and ignored, never sent.
             unsupported=[d for d in files["downloads"] if Path(d["path"]).suffix.lower() not in MIMES]
             documents=[{**d,**file_info(d["path"],jobs.policy.max_file_mib)} for d in files["downloads"] if d not in unsupported]

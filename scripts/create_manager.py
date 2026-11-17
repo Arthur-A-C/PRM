@@ -7,7 +7,7 @@ from app.config import get_settings
 from app.db import get_engine
 from app.models import User
 from app.services.bootstrap import ensure_reference_data
-from app.services.security import hash_password, normalize_email
+from app.services.security import hash_password, normalize_email, validate_new_password
 
 
 def main() -> None:
@@ -15,13 +15,14 @@ def main() -> None:
     print("Criação segura do primeiro gestor PRM")
     name = input("Nome: ").strip()
     email = normalize_email(input("E-mail: "))
-    password = getpass("Senha (mínimo de 6 caracteres): ")
+    password = getpass(f"Senha (mínimo de {settings.password_min_length} caracteres): ")
     confirmation = getpass("Repita a senha: ")
     if not name or not email:
         raise SystemExit("Nome e e-mail são obrigatórios.")
     if password != confirmation:
         raise SystemExit("As senhas não coincidem.")
     try:
+        validate_new_password(password, settings.password_min_length)
         password_hash = hash_password(password)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc

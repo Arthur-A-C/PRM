@@ -19,6 +19,7 @@ import io
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services import store_write_gate
 from app.services.store_config import ROOT, secure_url
 from app.services.upload_limits import DEFAULT_FILE_MIB, check_size, file_hash
 from app.services.store_http import http_client, read_json
@@ -154,6 +155,7 @@ class StagingPublisher:
             raise ValueError("Upload anterior incerto; reconciliação manual necessária.")
         # Persist BEFORE sending. Crash between response and save cannot duplicate on retry.
         if self.authorization_check: self.authorization_check()
+        store_write_gate.require("publish")  # trava global, antes de marcar o envio
         self.journal.put(key,{"state":"sending"})
         name=upload_name(expected["name"],key,expected.get("role","gallery"))
         try:
@@ -257,6 +259,7 @@ class StagingPublisher:
         if documents and not before_wcda:
             rollback["created_wcda"] = True
         if self.authorization_check: self.authorization_check()
+        store_write_gate.require("publish")
         self.journal.put(update_key,{"state":"sending",**expected,"rollback":rollback})
         audit("put_sent",{"keys":sorted(payload)})
         try:
@@ -317,6 +320,7 @@ class StagingPublisher:
         latest = self.woo.product(plan["product_id"])
         if latest.get("sku") != self.sku or not self.matches(latest,entry):
             raise ValueError("Alteração concorrente durante a recuperação; nada enviado.")
+        store_write_gate.require("publish")
         self.journal.put(rollback_key,{"state":"sending"})
         audit("rollback_put_sent",{"keys":sorted(payload)})
         try:

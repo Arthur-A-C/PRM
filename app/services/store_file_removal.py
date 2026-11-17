@@ -29,6 +29,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from app.services import removal_backup as backups
+from app.services import store_write_gate
 from app.services import store_removal_production as production
 from app.services.digitalization_storage import validate_sku
 from app.services.store_config import COMPANIES
@@ -230,6 +231,7 @@ class RemovalExecutor(StagingPublisher):
         return proof
 
     def write(self, operation):
+        store_write_gate.require("removal")  # defesa em profundidade: nenhuma escrita sem a trava ligada
         self.authorize_write()
         payload = operation["payload"]
         if operation["api"] == "woocommerce":
@@ -310,6 +312,7 @@ class RemovalExecutor(StagingPublisher):
         after_wcda = [] if any("meta_data" in w["payload"] for w in dry["writes"]) else (fresh["wcda"]["entries"] if fresh["wcda"]["mode"] == "list" else None)
         before = {"main": (fresh["main"] or {}).get("id"), "gallery": [g["id"] for g in fresh["gallery"]],
                   "wcda": fresh["wcda"]["entries"] if fresh["wcda"]["mode"] == "list" else None, "wcda_meta_id": fresh["wcda"]["meta_id"]}
+        store_write_gate.require("removal")  # trava global, antes de marcar o envio
         self.journal.put(key, {"state": "sending", "mode": dry["mode"], "before": before, "after": expected,
                                "after_wcda": after_wcda, "protected": fresh["protected"], "media_deletion": False})
         audit("removal_sent", {"mode": dry["mode"], "writes": [w["api"] + ":" + ",".join(w["payload"]) for w in dry["writes"]]})
@@ -417,6 +420,7 @@ class RemovalExecutor(StagingPublisher):
         latest = self.state(item_plan["product_id"])
         if latest["sku"] != self.sku or not self.same(latest, after["main"], after["gallery"], entry["after_wcda"], entry["protected"]):
             raise Blocked("Alteração concorrente durante a restauração; vínculos não alterados.")
+        store_write_gate.require("removal")
         self.journal.put("restore:" + key, {"state": "sending", "expected": {"main": before["main"], "gallery": before["gallery"], "wcda": before["wcda"]}})
         audit("restore_sent", {"writes": [o["api"] for o in operations], "media_missing": len(missing)})
         self.apply(operations)

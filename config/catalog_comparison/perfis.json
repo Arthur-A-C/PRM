@@ -1,0 +1,180 @@
+{
+  "versao": "perfis-comparador-1.0.0",
+  "descricao": "Matriz inicial de perfis técnicos por família (vocabulário dos pacotes prm-catalogos-1.0.0). Todos são PROPOSTAS: nenhum perfil está homologado, portanto nenhum par vira 'alternativa técnica validada' automaticamente; pares que atendem aos requisitos ficam como candidatos a validar. Famílias sem perfil aqui recebem perfil derivado do perfil_comparacao.json do pacote quando todos os campos têm extrator, ou ficam com perfil pendente.",
+  "origem_regras": "perfil_comparacao.json dos pacotes Portwell/Choice (campos críticos iniciais) + regras de equivalência ponderada do Radar 2.0 (impeditivos por família) + exemplos da especificação PRM_Implementacao_Comparador_de_Catalogos.md (seção 5).",
+  "perfis": {
+    "computador_industrial": {
+      "motor": "box_pc", "motor_por_subtipo": {"panel_pc": "panel_pc", "tablet": "tablet"},
+      "unidade": "peca", "papel": ["produto", "barebone"],
+      "obrigatorios": ["compute.cpu", "compute.architecture"],
+      "impeditivos": ["compute.architecture", "compute.cpu", "display.touch"],
+      "relevantes": ["compute.ram", "compute.storage", "compute.os", "electrical.supply", "network.ports", "display.size"],
+      "descritivos": ["ports.usb", "ports.hdmi", "ports.serial", "display.outputs"],
+      "nota": "Configuração instalada (CPU, memória, armazenamento) faz parte do item; mesma plataforma não basta."
+    },
+    "placa_mae_industrial": {
+      "motor": "box_pc", "unidade": "peca", "papel": ["componente", "produto"],
+      "obrigatorios": ["compute.cpu"], "impeditivos": ["compute.architecture", "compute.cpu"],
+      "relevantes": ["compute.ram_type", "electrical.supply", "network.ports"],
+      "descritivos": ["ports.usb", "ports.serial", "display.outputs"]
+    },
+    "monitor_industrial": {
+      "motor": "monitor", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["display.size", "display.touch"], "impeditivos": ["display.touch", "electrical.supply_kind"],
+      "relevantes": ["display.resolution", "display.touch_tech", "electrical.supply", "protection.ip"],
+      "descritivos": ["display.outputs", "installation.mounting"]
+    },
+    "ihm": {
+      "motor": "hmi", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["display.size", "display.touch"], "impeditivos": ["function.subtype", "display.touch", "electrical.supply_kind"],
+      "relevantes": ["display.resolution", "communication.protocols", "electrical.supply", "protection.ip"],
+      "descritivos": ["ports.usb", "network.ports"]
+    },
+    "ihm_clp": {
+      "motor": "hmi", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["display.size", "io.digital_in", "io.digital_out"], "impeditivos": ["function.subtype", "electrical.supply_kind"],
+      "relevantes": ["display.resolution", "communication.protocols", "electrical.supply"],
+      "descritivos": ["ports.usb"]
+    },
+    "clp": {
+      "motor": "plc", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.supply", "io.digital_in", "io.digital_out"], "impeditivos": ["function.subtype", "electrical.supply_kind"],
+      "relevantes": ["communication.protocols", "ports.serial"], "descritivos": []
+    },
+    "modulo_io": {
+      "motor": "plc", "unidade": "peca", "papel": ["componente", "produto"],
+      "obrigatorios": ["communication.protocols"], "impeditivos": ["electrical.supply_kind"],
+      "relevantes": ["io.digital_in", "io.digital_out", "electrical.supply"], "descritivos": []
+    },
+    "switch_ethernet": {
+      "motor": "switch", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["network.port_total", "network.managed"], "impeditivos": ["network.managed"],
+      "relevantes": ["network.speed", "network.poe", "network.sfp", "electrical.supply", "installation.mounting"], "descritivos": ["protection.ip"]
+    },
+    "gateway": {
+      "motor": "gateway", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["communication.protocols"], "impeditivos": ["function.subtype"],
+      "relevantes": ["communication.interfaces", "ports.serial", "network.ports", "electrical.supply"], "descritivos": []
+    },
+    "conversor_comunicacao": {
+      "motor": "gateway", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["communication.interfaces"], "impeditivos": ["function.subtype"],
+      "relevantes": ["electrical.supply", "installation.mounting"], "descritivos": []
+    },
+    "transformador_corrente": {
+      "motor": "current_transformer", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["ct.primary", "ct.secondary", "ct.accuracy", "ct.window"], "impeditivos": ["function.subtype", "ct.secondary", "ct.primary"],
+      "relevantes": ["protection.ip"], "descritivos": []
+    },
+    "bobina_rogowski": {
+      "motor": "current_transformer", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["ct.primary", "ct.window"], "impeditivos": [], "relevantes": [], "descritivos": []
+    },
+    "botao_comando": {
+      "motor": "signaling", "unidade": "peca", "papel": ["produto", "componente"],
+      "obrigatorios": ["function.subtype", "mechanical.hole", "signaling.return"], "impeditivos": ["function.subtype", "mechanical.hole", "signaling.return"],
+      "relevantes": ["electrical.contacts", "protection.ip", "electrical.supply"], "descritivos": ["mechanical.head", "physical.material"],
+      "nota": "Bloco de contato, cabeça avulsa e conjunto montado têm papéis diferentes; certificação não é inferida da descrição."
+    },
+    "botao_emergencia": {
+      "motor": "signaling", "unidade": "peca", "papel": ["produto", "componente"],
+      "obrigatorios": ["mechanical.hole", "electrical.contacts"], "impeditivos": ["mechanical.hole"],
+      "relevantes": ["signaling.return", "mechanical.head", "protection.ip"], "descritivos": ["physical.material"],
+      "nota": "Diâmetro da cabeça separado da furação; operação/rearme (girar/puxar/chave) e escopo do IP comparados quando informados."
+    },
+    "seletor": {
+      "motor": "signaling", "unidade": "peca", "papel": ["produto", "componente"],
+      "obrigatorios": ["mechanical.hole", "signaling.positions", "signaling.return"], "impeditivos": ["mechanical.hole", "signaling.positions", "signaling.key", "signaling.return"],
+      "relevantes": ["electrical.contacts", "signaling.key", "protection.ip"], "descritivos": ["physical.material"]
+    },
+    "sinalizador": {
+      "motor": "signaling", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.supply"], "impeditivos": ["electrical.supply_kind"],
+      "relevantes": ["mechanical.hole", "protection.ip"], "descritivos": []
+    },
+    "bloco_contato": {
+      "motor": "contact_block", "unidade": "peca", "papel": ["componente"],
+      "obrigatorios": ["electrical.contacts"], "impeditivos": ["electrical.contacts"], "relevantes": ["installation.mounting"], "descritivos": []
+    },
+    "botoeira": {
+      "motor": "enclosure", "unidade": "peca", "papel": ["componente", "produto"],
+      "obrigatorios": ["enclosure.holes", "mechanical.hole"], "impeditivos": ["mechanical.hole"],
+      "relevantes": ["physical.material", "protection.ip"], "descritivos": []
+    },
+    "inversor_frequencia": {
+      "motor": "drive", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.power", "electrical.supply", "electrical.phases", "electrical.output_current"],
+      "impeditivos": ["electrical.supply_kind", "electrical.phases"],
+      "relevantes": ["communication.protocols", "protection.ip"], "descritivos": [],
+      "nota": "Tensão e fases de entrada comparadas separadamente da corrente de saída; mesma potência não garante substituição (sobrecarga/regime e controle ficam para revisão)."
+    },
+    "servomotor": {
+      "motor": "drive", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.power", "motion.torque", "motion.speed"], "impeditivos": [],
+      "relevantes": ["motion.flange", "electrical.supply"], "descritivos": []
+    },
+    "drive_servo": {
+      "motor": "drive", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.power", "electrical.supply"], "impeditivos": ["electrical.supply_kind"],
+      "relevantes": ["communication.protocols", "electrical.output_current"], "descritivos": []
+    },
+    "motor_passo": {
+      "motor": "drive", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["motion.torque", "motion.flange"], "impeditivos": [], "relevantes": ["electrical.output_current"], "descritivos": []
+    },
+    "fonte_alimentacao": {
+      "motor": "power_supply", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.voltage_output", "electrical.power"], "impeditivos": ["electrical.voltage_output"],
+      "relevantes": ["electrical.supply", "installation.mounting", "electrical.phases"], "descritivos": []
+    },
+    "rele_seguranca": {
+      "motor": "safety_relay", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.supply"], "impeditivos": ["electrical.supply_kind"], "relevantes": ["electrical.contacts"], "descritivos": []
+    },
+    "chave_seguranca": {
+      "motor": "machine_safety", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["function.subtype", "electrical.contacts"], "impeditivos": ["function.subtype"], "relevantes": ["protection.ip"], "descritivos": []
+    },
+    "fim_curso": {
+      "motor": "machine_safety", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.contacts"], "impeditivos": [], "relevantes": ["protection.ip"], "descritivos": []
+    },
+    "rele_monitoramento": {
+      "motor": "monitoring_relay", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["function.subtype", "electrical.supply"], "impeditivos": ["function.subtype", "electrical.supply_kind"],
+      "relevantes": ["electrical.phases"], "descritivos": []
+    },
+    "sensor_proximidade": {
+      "motor": "sensor", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["function.subtype", "sensor.output"], "impeditivos": ["function.subtype", "sensor.output"],
+      "relevantes": ["mechanical.diameter", "electrical.supply", "protection.ip"], "descritivos": []
+    },
+    "encoder": {
+      "motor": "sensor", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["function.subtype", "motion.shaft_diameter"], "impeditivos": ["function.subtype"],
+      "relevantes": ["electrical.supply", "sensor.output"], "descritivos": []
+    },
+    "cabo": {
+      "motor": "cabling", "unidade": "peca_ou_metro", "papel": ["acessorio", "kit", "produto"],
+      "obrigatorios": ["cable.function", "cable.formation", "cable.length"], "impeditivos": ["cable.function"],
+      "relevantes": [], "descritivos": [],
+      "nota": "Função, formação/seção e comprimento comercial; cabo de potência não substitui cabo de comunicação."
+    },
+    "contator": {
+      "motor": "contactor", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.current", "electrical.supply"], "impeditivos": ["electrical.supply_kind"], "relevantes": ["electrical.contacts", "electrical.poles"], "descritivos": []
+    },
+    "disjuntor": {
+      "motor": "circuit_breaker", "unidade": "peca", "papel": ["produto"],
+      "obrigatorios": ["electrical.current", "electrical.poles", "breaker.curve"], "impeditivos": ["electrical.poles"], "relevantes": [], "descritivos": []
+    },
+    "memoria_ram": {
+      "motor": "box_pc", "unidade": "peca", "papel": ["componente"],
+      "obrigatorios": ["compute.ram", "compute.ram_type"], "impeditivos": ["compute.ram_type"], "relevantes": [], "descritivos": []
+    },
+    "armazenamento": {
+      "motor": "box_pc", "unidade": "peca", "papel": ["componente"],
+      "obrigatorios": ["compute.storage", "compute.storage_type"], "impeditivos": ["compute.storage_type"], "relevantes": [], "descritivos": []
+    }
+  }
+}

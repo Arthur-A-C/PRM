@@ -1,0 +1,54 @@
+# Porta de entrada pública do PRM: HTTPS automático (Let's Encrypt) para PRM_PUBLIC_HOST.
+# Requisitos: o DNS de PRM_PUBLIC_HOST aponta para este servidor e as portas 80 e 443 chegam até ele
+# (a 80 só serve para validar o certificado e redirecionar para HTTPS).
+# Os cabeçalhos de segurança (CSP, nosniff, frame, HSTS) são definidos pela própria aplicação
+# (app/services/http_security.py), assim valem também atrás de outro proxy.
+{
+	admin off
+	servers {
+		timeouts {
+			read_header 30s
+			# Envios grandes (catálogos, ZIP de cadastro, áudio de reunião) em conexões lentas.
+			read_body 30m
+			idle 5m
+		}
+	}
+}
+
+(tls_acme) {
+	# padrão: certificado público (Let's Encrypt/ZeroSSL), renovado automaticamente pelo Caddy
+}
+
+(tls_internal) {
+	# homologação: CA local do Caddy, sem depender de DNS público
+	tls internal
+}
+
+{$PRM_PUBLIC_HOST} {
+	import tls_{$PRM_TLS_MODE:acme}
+
+	# Mesmo teto do gateway nginx anterior (envios de até 1 GiB por arquivo).
+	request_body {
+		max_size 1100MB
+	}
+
+	header {
+		-Server
+		-Via
+	}
+
+	# Sem compressão de respostas de propósito: páginas com token CSRF + texto refletido ficariam sujeitas a BREACH.
+	reverse_proxy api:8000 {
+		# Não confia em X-Forwarded-* vindos do cliente: o Caddy grava o IP real e o protocolo (https).
+		flush_interval -1
+		transport http {
+			read_timeout 30m
+			write_timeout 30m
+		}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

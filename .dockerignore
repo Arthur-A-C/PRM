@@ -52,3 +52,10 @@ compose*.yaml
 docker-compose*.yml
 Dockerfile
 .dockerignore
+
+# Planilhas, exportações e anotações soltas na raiz (dados de negócio, não código).
+/*.csv
+/*.xlsx
+/*.xls
+/*.txt
+!/requirements*.txt

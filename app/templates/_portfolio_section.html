@@ -1,0 +1,177 @@
+{# Seção "Catálogo e mapa competitivo" (KPIs da base publicada + mapa competitivo do Comparador).
+   Usada no Dashboard e no topo do Comparador de catálogos; autocontida (macros e variáveis próprias). #}
+{% import '_workspace_icons.html' as ui %}
+{% import '_brand_logos.html' as brand %}
+{% macro number(value) %}{{ '{:,}'.format(value).replace(',', '.') }}{% endmacro %}
+{% macro pct(part, whole) %}{{ ('%.1f'|format(100 * part / whole)).replace('.', ',') if whole else '0,0' }}{% endmacro %}
+{% macro date_br(value) %}{{ value[8:10] ~ '/' ~ value[5:7] ~ '/' ~ value[0:4] if value and value|length >= 10 else '—' }}{% endmacro %}
+{# Operations (digitalization, activity map) render with or without a catalog snapshot; catalog panels need one.
+   Sources come from the snapshot registry: registered snapshots carry any number of own/competitor companies. #}
+{% set current_analysis = current_analysis if current_analysis is defined else {} %}
+{% set counts = refined_analysis.counts if refined_analysis else {} %}
+{% set registry = ((analysis_sources if analysis_sources is defined else refined_analysis.source_registry or {'portwell': {'name': 'Portwell', 'kind': 'own'}, 'choice': {'name': 'Choice', 'kind': 'own'}, 'eco': {'name': 'ECO', 'kind': 'competitor'}, 'dimensional': {'name': 'Dimensional', 'kind': 'competitor'}}) if refined_analysis else {}) %}
+{% set own_sources = registry.items()|selectattr('1.kind', 'equalto', 'own')|map(attribute='0')|list %}
+{% set rival_sources = registry.items()|selectattr('1.kind', 'equalto', 'competitor')|map(attribute='0')|list %}
+{% set names = namespace(items=[]) %}{% for code in own_sources %}{% set names.items = names.items + [registry[code].name] %}{% endfor %}{% set own_names = names.items|join(' + ') %}
+{% set total_accepted = current_analysis.accepted|default(0) %}
+{% set total_attributes = current_analysis.sources|default([])|sum(attribute='with_attributes') %}
+{% set total_pending = current_analysis.sources|default([])|sum(attribute='unknown_family') %}
+    {% if refined_analysis %}
+    <header class="cc-section-head cc-section-gap cc-reveal">
+      <div><p class="cc-kicker">{{ '02 · ' if title == 'Dashboard' }}Inteligência de portfólio</p><h2>Catálogo e mapa competitivo</h2><p class="cc-section-scope">Dados atuais do e-commerce · somente a fotografia publicada, sem histórico</p></div>
+      <form action="/catalogos" method="get" class="cc-search" role="search"><label class="sr-only" for="ops-search">Pesquisar no catálogo</label>{{ ui.icon('search') }}<input id="ops-search" name="q" type="search" maxlength="200" placeholder="Pesquisar produto, modelo ou aplicação…"><input type="hidden" name="source" value="" data-ops-search-source><button type="submit">Buscar</button></form>
+    </header>
+
+    <section class="cc-kpis" aria-label="Indicadores da base atual">
+      <article class="cc-kpi cc-kpi-hero cc-reveal">
+        <span class="cc-kpi-label">{{ ui.icon('catalog') }}Registros analisados</span>
+        <strong data-ops-total data-count="{{ total_accepted }}">{{ number(total_accepted) }}</strong>
+        <small data-ops-scope>{{ registry|length }} fontes · fotografia atual</small>
+        <div class="cc-meter" role="img" aria-label="Visão pública sobre registros aceitos" data-ops-meter="public"><i style="--w: {{ (100 * current_analysis.public / total_accepted) if total_accepted else 0 }}%"></i></div>
+        <span class="cc-kpi-foot"><b data-ops-meter-label="public">{{ pct(current_analysis.public, total_accepted) }}%</b> na visão pública</span>
+      </article>
+      <article class="cc-kpi cc-reveal">
+        <span class="cc-kpi-label">{{ ui.icon('grid') }}Portfólio próprio visível</span>
+        <strong data-count="{{ current_analysis.own_public }}">{{ number(current_analysis.own_public) }}</strong>
+        <small>{{ own_names }} · indicador do grupo</small>
+        <div class="cc-split" role="img" aria-label="{% for source in own_sources %}{{ registry[source].name }} {{ counts[source].public_catalog }}{% if not loop.last %} e {% endif %}{% endfor %} produtos visíveis">
+          {% for source in own_sources %}{% if current_analysis.own_public %}<span class="src-{{ source }}" style="--w: {{ 100 * counts[source].public_catalog / current_analysis.own_public }}%" tabindex="0" data-tip-title="{{ registry[source].name }}" data-tip-value="{{ number(counts[source].public_catalog) }}" data-tip-note="produtos visíveis"></span>{% endif %}{% endfor %}
+        </div>
+        <span class="cc-kpi-foot">{% for source in own_sources %}<i class="cc-swatch src-{{ source }}" aria-hidden="true"></i>{{ registry[source].name }} {{ number(counts[source].public_catalog) }} {% endfor %}</span>
+      </article>
+      <article class="cc-kpi cc-reveal">
+        <span class="cc-kpi-label">{{ ui.icon('activity') }}Produtos com atributos</span>
+        <strong data-ops-attributes data-count="{{ total_attributes }}">{{ number(total_attributes) }}</strong>
+        <small>Informações extraídas para análise</small>
+        <div class="cc-meter" role="img" aria-label="Produtos com atributos sobre registros" data-ops-meter="attributes"><i style="--w: {{ (100 * total_attributes / total_accepted) if total_accepted else 0 }}%"></i></div>
+        <span class="cc-kpi-foot"><b data-ops-meter-label="attributes">{{ pct(total_attributes, total_accepted) }}%</b> do contexto</span>
+      </article>
+      <article class="cc-kpi cc-kpi-review cc-reveal">
+        <span class="cc-kpi-label">{{ ui.icon('info') }}Família pendente</span>
+        <strong data-ops-pending data-count="{{ total_pending }}">{{ number(total_pending) }}</strong>
+        <a href="/catalogos?group=review" data-ops-pending-link>Explorar pendências {{ ui.icon('arrow') }}</a>
+        <div class="cc-meter is-pending" role="img" aria-label="Classificação pendente sobre registros" data-ops-meter="pending"><i style="--w: {{ (100 * total_pending / total_accepted) if total_accepted else 0 }}%"></i></div>
+        <span class="cc-kpi-foot"><b data-ops-meter-label="pending">{{ pct(total_pending, total_accepted) }}%</b> aguardando classificação</span>
+      </article>
+    </section>
+
+    {% if market_map is defined and market_map and market_map.sources %}
+    {% set mm = market_map %}
+    {% set mm_labels = {'temos': 'Temos igual ou equivalente', 'lacuna': 'Não temos · lacuna', 'pendente': 'Inconclusivo ou pendente'} %}
+    {% set mm_parts = {'confirmado': 'confirmados', 'a_validar': 'prováveis, a validar', 'configuracao': 'família nossa, sem configuração compatível', 'familia': 'família ausente do nosso catálogo', 'fora_do_foco': 'área fora do nosso foco atual', 'inconclusivo': 'dados insuficientes', 'sem_candidato': 'sem candidato recuperado', 'classificacao_pendente': 'família não identificada'} %}
+    <div class="cc-portfolio-grid mm" data-mm>
+      <section class="cc-panel cc-reveal" aria-labelledby="mm-presence-heading">
+        <header class="cc-panel-head"><div><p class="cc-kicker">Mapa competitivo</p><h3 id="mm-presence-heading">Presença do nosso catálogo em cada empresa</h3></div><span class="cc-tag" title="Execução publicada do Comparador de catálogos">Comparador · {{ date_br(mm.finished_at) }}</span></header>
+        <p class="cc-caption">Cada produto de concorrentes e fabricantes, comparado com o catálogo {{ mm.own_names|join(' e ') }}: o que temos igual ou equivalente, o que falta e o que ainda não dá para concluir.</p>
+        <div class="mm-rows" role="list">
+          {% for s in mm.sources %}
+          <button type="button" class="mm-row" role="listitem" data-mm-source="{{ s.code }}" aria-pressed="false">
+            <span class="mm-name">{{ s.name }}<small><em class="mm-origin is-{{ s.origin }}">{{ 'Fabricante · Radar' if s.origin == 'fabricante' else 'E-commerce' }}</em>{{ number(s.total) }} produtos</small></span>
+            <span class="mm-stack" role="img" aria-label="{% for b in ['temos', 'lacuna', 'pendente'] %}{{ mm_labels[b] }} {{ s.pct[b]|string|replace('.', ',') }}%{% if not loop.last %}, {% endif %}{% endfor %}">
+              {% for b, part, cls, label in [('temos', 'confirmado', 'is-temos', 'Temos · confirmado'), ('temos', 'a_validar', 'is-temos is-provavel', 'Temos · provável, a validar'), ('lacuna', None, 'is-lacuna', mm_labels.lacuna), ('pendente', None, 'is-pendente', mm_labels.pendente)] %}{% set n = s.partes[b][part] if part else s[b] %}{% if n %}<span class="mm-seg {{ cls }}" style="--w: {{ 100 * n / s.total }}%" tabindex="0" data-tip-title="{{ s.name }} · {{ label }}" data-tip-value="{{ number(n) }}" data-tip-note="{{ ('%.1f'|format(100 * n / s.total)).replace('.', ',') }}% de {{ number(s.total) }} produtos"></span>{% endif %}{% endfor %}
+            </span>
+            <b class="mm-value"><span>{{ s.pct.temos|string|replace('.', ',') }}%</span><small>temos</small></b>
+          </button>
+          {% endfor %}
+        </div>
+        <ul class="cc-legend-list cc-legend-inline mm-legend" aria-label="Legenda">
+          <li><i class="mm-sw is-temos" aria-hidden="true"></i>Temos igual ou equivalente <small>(listrado: provável, a validar)</small></li>
+          <li><i class="mm-sw is-lacuna" aria-hidden="true"></i>Não temos · lacuna</li>
+          <li><i class="mm-sw is-pendente" aria-hidden="true"></i>Inconclusivo ou pendente</li>
+        </ul>
+        <div class="cc-chart-controls mm-filter">
+          <div class="cc-field cc-field-inline"><label for="mm-source-pick">Empresa</label><select id="mm-source-pick" data-mm-pick><option value="all">Todas as empresas ({{ number(mm.all.total) }})</option>{% for s in mm.sources %}<option value="{{ s.code }}">{{ s.name }} ({{ number(s.total) }})</option>{% endfor %}</select></div>
+        </div>
+        {% set detail_list = [('all', 'Todas as empresas', mm.all, mm.sources|sum(attribute='rejected'))] %}
+        {% for s in mm.sources %}{% set _ = detail_list.append((s.code, s.name, s, s.rejected)) %}{% endfor %}
+        {% for code, name, d, rejected in detail_list %}
+        <div class="cc-competitor mm-detail" data-mm-detail="{{ code }}"{% if code != 'all' %} hidden{% endif %}>
+          <div class="cc-gauge" role="img" aria-label="{{ name }}: {% for b in ['temos', 'lacuna', 'pendente'] %}{{ d.pct[b]|string|replace('.', ',') }}% {{ mm_labels[b]|lower }}{% if not loop.last %}, {% endif %}{% endfor %}">
+            <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="cc-gauge-track" cx="60" cy="60" r="50" pathLength="100"/><circle class="mm-gauge-pendente" cx="60" cy="60" r="50" pathLength="100" style="stroke-dasharray: {{ [d.pct.pendente - 0.8, 0]|max }} 100; stroke-dashoffset: -{{ d.pct.temos + d.pct.lacuna }}"/><circle class="mm-gauge-lacuna" cx="60" cy="60" r="50" pathLength="100" style="stroke-dasharray: {{ [d.pct.lacuna - 0.8, 0]|max }} 100; stroke-dashoffset: -{{ d.pct.temos }}"/><circle class="mm-gauge-temos" cx="60" cy="60" r="50" pathLength="100" style="stroke-dasharray: {{ [d.pct.temos - 0.8, 0]|max }} 100"/></svg>
+            <div><strong>{{ d.pct.lacuna|string|replace('.', ',') }}<span>%</span></strong><small>{{ name }} · não temos</small></div>
+          </div>
+          <div class="cc-breakdown mm-breakdown">
+            {% for b in ['temos', 'lacuna', 'pendente'] %}
+            <a href="/comparador/catalogos?direction=externo{% if code != 'all' %}&amp;source={{ code }}{% endif %}&amp;grupo={{ b }}#coverage"><i class="mm-sw is-{{ b }}" aria-hidden="true"></i><span>{{ mm_labels[b] }}<small>{% set parts = [] %}{% for part, n in d.partes[b].items() if n %}{% set _ = parts.append(number(n) ~ ' ' ~ mm_parts[part]) %}{% endfor %}{{ parts|join(' · ') if parts else 'nenhum registro' }}</small></span><strong>{{ number(d[b]) }}</strong>{{ ui.icon('arrow') }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+        <p class="cc-footnote">{{ ui.icon('info') }}<span>“Provável” é um produto nosso que as regras do Comparador consideram compatível, mas que ainda precisa da validação de uma pessoa. Lacuna indica ausência nos catálogos comparados, não no mercado.{% if mm.all.excluidos %} {{ number(mm.all.excluidos) }} {{ 'registro' if mm.all.excluidos == 1 else 'registros' }} de teste ou fora do comercial {{ 'fica' if mm.all.excluidos == 1 else 'ficam' }} fora das parcelas.{% endif %}{% set rejected_total = mm.sources|sum(attribute='rejected') %}{% if rejected_total %} {{ number(rejected_total) }} {{ 'registro recusado' if rejected_total == 1 else 'registros recusados' }} na leitura (sem identificação) não {{ 'entra' if rejected_total == 1 else 'entram' }} na comparação.{% endif %}{% if mm.missing %} Catálogo de fabricante ainda fora desta execução: {{ mm.missing|map('replace', 'beasensors-asia', 'BEA Sensors')|map('replace', 'sincevision', 'SinceVision')|join(', ') }}.{% endif %}</span></p>
+      </section>
+
+      <section class="cc-panel cc-reveal" aria-labelledby="mm-families-heading" data-mm-families>
+        <header class="cc-panel-head"><div><p class="cc-kicker">Composição por família</p><h3 id="mm-families-heading">Onde estão as lacunas de aplicação</h3></div><span class="cc-tag">% do catálogo de cada lado</span></header>
+        <div class="cc-chart-controls">
+          <div class="cc-field cc-field-inline"><label for="mm-family-source">Empresa</label><select id="mm-family-source" data-mm-family-source><option value="all">Todas as empresas</option>{% for s in mm.sources %}<option value="{{ s.code }}">{{ s.name }}</option>{% endfor %}</select></div>
+          <div class="cc-field cc-field-inline"><label for="mm-family-show">Mostrar</label><select id="mm-family-show" data-mm-family-show><option value="">Todas as famílias</option><option value="gap_app">Só lacunas de aplicação</option><option value="gap_any">Famílias com lacuna</option><option value="shared">Famílias que temos</option></select></div>
+          <div class="cc-field cc-field-inline"><label for="mm-family-sort">Ordenar</label><select id="mm-family-sort" data-mm-family-sort><option value="max">Maior participação</option><option value="gap">Mais produtos em lacuna</option><option value="group">Grupo</option><option value="rival">Empresa</option></select></div>
+        </div>
+        <p class="mm-gap-summary" data-mm-gap-summary role="status" aria-live="polite"></p>
+        <div class="cc-butterfly-head" aria-hidden="true"><span><i class="cc-swatch is-group"></i>{{ mm.own_names|join(' + ') }}</span><span>Família</span><span><i class="mm-sw is-mix"></i><b data-mm-family-label>Todas as empresas</b></span></div>
+        <div class="cc-butterfly" data-mm-family-chart role="list" aria-label="Participação por família"><p class="cc-caption">Carregando gráfico…</p></div>
+        <div class="cc-chart-foot"><button type="button" class="cc-link" data-mm-family-more aria-expanded="false">Mostrar todas as famílias</button><span data-mm-family-status role="status" aria-live="polite"></span></div>
+        <p class="cc-caption">Barra da direita: participação da família no catálogo da empresa, dividida entre o que temos, a lacuna e o pendente. <b class="mm-badge is-app">Lacuna de aplicação</b> = família em que não temos nenhum produto.</p>
+      </section>
+    </div>
+    <script type="application/json" id="market-map-data">{{ mm|tojson }}</script>
+    {% else %}
+    <div class="cc-portfolio-grid">
+      <section class="cc-panel ops-coverage cc-reveal" aria-labelledby="cc-coverage-heading">
+        <header class="cc-panel-head"><div><p class="cc-kicker">Mapa competitivo</p><h3 id="cc-coverage-heading">Presença nas famílias do portfólio</h3></div><span class="cc-tag">Referência: {{ own_names }}</span></header>
+        <p class="cc-caption">Famílias compartilhadas indicam proximidade de catálogo; a equivalência técnica dos produtos ainda precisa ser avaliada.</p>
+        <div class="cc-coverage-bars">
+          {% for c in current_analysis.competitors %}
+          <div class="cc-coverage-row" data-cc-coverage-row="{{ c.source }}">
+            <span class="cc-coverage-name">{{ registry[c.source].name if c.source in registry else c.source }}<small>{{ number(c.total) }} registros</small></span>
+            <div class="cc-stack cc-stack-lg" role="img" aria-label="{{ c.shared_percent }}% em famílias compartilhadas, {{ c.not_found_percent }}% sem família própria, {{ c.pending_percent }}% pendentes">
+              {% for key, pkey, label, cls in [('shared_family', 'shared_percent', 'Famílias compartilhadas', 'is-shared'), ('family_not_found', 'not_found_percent', 'Sem família própria', 'is-rival'), ('family_pending', 'pending_percent', 'Classificação pendente', 'is-pending')] %}{% if c[key] %}<span class="{{ cls }}" style="--w: {{ c[pkey] }}%" tabindex="0" data-tip-title="{{ label }}" data-tip-value="{{ number(c[key]) }}" data-tip-note="{{ c[pkey]|string|replace('.', ',') }}% de {{ number(c.total) }} registros"></span>{% endif %}{% endfor %}
+            </div>
+            <b class="cc-coverage-value">{{ c.shared_percent|string|replace('.', ',') }}%</b>
+          </div>
+          {% endfor %}
+        </div>
+        <ul class="cc-legend-list cc-legend-inline" aria-label="Legenda">
+          <li><i class="is-shared" aria-hidden="true"></i>Famílias compartilhadas</li>
+          <li><i class="is-rival" aria-hidden="true"></i>Sem família própria</li>
+          <li><i class="is-pending" aria-hidden="true"></i>Classificação pendente</li>
+        </ul>
+        <div class="cc-segmented" role="group" aria-label="Selecionar concorrente">{% for c in current_analysis.competitors %}<button type="button" data-ops-competitor="{{ c.source }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ registry[c.source].name if c.source in registry else c.source }} <small>{{ number(c.total) }}</small></button>{% endfor %}</div>
+        {% for c in current_analysis.competitors %}
+        <div class="cc-competitor" data-ops-competitor-panel="{{ c.source }}">
+          <div class="cc-gauge" role="img" aria-label="{{ c.shared_percent }}% dos registros em famílias compartilhadas, {{ c.not_found_percent }}% não localizadas, {{ c.pending_percent }}% pendentes">
+            <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="cc-gauge-track" cx="60" cy="60" r="50" pathLength="100"/><circle class="cc-gauge-pending" cx="60" cy="60" r="50" pathLength="100" style="stroke-dasharray: {{ [c.pending_percent - 0.8, 0]|max }} 100; stroke-dashoffset: -{{ c.shared_percent + c.not_found_percent }}"/><circle class="cc-gauge-rival" cx="60" cy="60" r="50" pathLength="100" style="stroke-dasharray: {{ [c.not_found_percent - 0.8, 0]|max }} 100; stroke-dashoffset: -{{ c.shared_percent }}"/><circle class="cc-gauge-shared" cx="60" cy="60" r="50" pathLength="100" style="stroke-dasharray: {{ [c.shared_percent - 0.8, 0]|max }} 100"/></svg>
+            <div><strong>{{ c.shared_percent|string|replace('.', ',') }}<span>%</span></strong><small>em famílias compartilhadas</small></div>
+          </div>
+          <div class="cc-breakdown">
+            <a href="/catalogos?source={{ c.source }}&group=shared"><i class="is-shared" aria-hidden="true"></i><span>Registros em famílias próprias<small>Explorar produtos para comparação</small></span><strong>{{ number(c.shared_family) }}</strong>{{ ui.icon('arrow') }}</a>
+            <a href="/catalogos?source={{ c.source }}&group=not_found"><i class="is-rival" aria-hidden="true"></i><span>Registros sem família própria<small>Investigar possíveis lacunas</small></span><strong>{{ number(c.family_not_found) }}</strong>{{ ui.icon('arrow') }}</a>
+            <a href="/catalogos?source={{ c.source }}&group=review"><i class="is-pending" aria-hidden="true"></i><span>Classificação pendente<small>Revisar antes de concluir</small></span><strong>{{ number(c.family_pending) }}</strong>{{ ui.icon('arrow') }}</a>
+          </div>
+        </div>
+        {% endfor %}
+        <p class="cc-footnote">{{ ui.icon('info') }}<span>Catálogos próprios parciais. Ausência neste recorte não comprova ausência no portfólio completo.</span></p>
+      </section>
+
+      <section class="cc-panel cc-reveal" aria-labelledby="cc-families-heading" data-cc-families>
+        <header class="cc-panel-head"><div><p class="cc-kicker">Composição por família</p><h3 id="cc-families-heading">Onde cada catálogo se concentra</h3></div><span class="cc-tag">% do próprio catálogo</span></header>
+        <div class="cc-chart-controls">
+          <div class="cc-segmented" role="group" aria-label="Concorrente no gráfico">{% for c in current_analysis.competitors %}<button type="button" data-cc-family-rival="{{ c.source }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ registry[c.source].name if c.source in registry else c.source }}</button>{% endfor %}</div>
+          <div class="cc-field cc-field-inline"><label for="cc-family-proximity">Proximidade</label><select id="cc-family-proximity" data-cc-family-proximity><option value="">Todas</option><option value="core">Foco próximo</option><option value="adjacent">Adjacente</option><option value="distant">Distante</option><option value="undecided">Pendente</option></select></div>
+          <div class="cc-field cc-field-inline"><label for="cc-family-sort">Ordenar</label><select id="cc-family-sort" data-cc-family-sort><option value="max">Maior participação</option><option value="group">Grupo</option><option value="rival">Concorrente</option><option value="gap">Diferença</option></select></div>
+        </div>
+        <div class="cc-butterfly-head" aria-hidden="true"><span><i class="cc-swatch is-group"></i>Grupo</span><span>Família</span><span><i class="cc-swatch is-rival"></i><b data-cc-family-rival-label>{{ registry[rival_sources[0]].name if rival_sources else '—' }}</b></span></div>
+        <div class="cc-butterfly" data-cc-family-chart role="list" aria-label="Participação por família"><p class="cc-caption">Carregando gráfico…</p></div>
+        <div class="cc-chart-foot"><button type="button" class="cc-link" data-cc-family-more aria-expanded="false">Mostrar todas as famílias</button><span data-cc-family-status role="status" aria-live="polite"></span></div>
+        <p class="cc-caption">Distribuição de registros: não é demanda, cobertura nem equivalência.</p>
+        <details class="cc-table-details"><summary>Ver tabela de famílias</summary>
+          <div class="table-scroll"><table><thead><tr><th scope="col">Família</th>{% for code in registry %}<th scope="col">{{ registry[code].name }}</th>{% endfor %}<th scope="col">Proximidade</th></tr></thead><tbody>
+            {% for id, f in refined_analysis.families|dictsort %}<tr><th scope="row">{{ f.label }}</th>{% for code in registry %}<td>{{ f.counts.get(code, 0) }}</td>{% endfor %}<td>{{ {'core':'Foco próximo','adjacent':'Adjacente','distant':'Distante','undecided':'Pendente'}.get(f.proximity, 'Pendente') }}</td></tr>{% endfor %}
+          </tbody></table></div>
+        </details>
+      </section>
+    </div>
+    {% endif %}
+    {% else %}
+    {% include '_catalog_unpublished.html' %}
+    {% endif %}

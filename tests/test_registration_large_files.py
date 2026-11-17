@@ -164,13 +164,16 @@ def test_store_refusal_is_readable_and_never_network(response, size_reason):
 
 def test_gateway_accepts_one_gib_plus_multipart_margin():
     import re
-    conf = (Path(__file__).parents[1] / "docker/nginx.conf").read_text(encoding="utf-8")
-    size = re.search(r"client_max_body_size\s+(\d+)m;", conf)
+    path = Path(__file__).parents[1] / "docker/Caddyfile"
+    if not path.exists():
+        pytest.skip("Caddyfile fora da imagem")
+    conf = path.read_text(encoding="utf-8")
+    size = re.search(r"max_size\s+(\d+)MB", conf)
     assert size and int(size.group(1)) * MIB > 1024 * MIB  # strictly above 1 GiB: room for multipart overhead
-    assert "proxy_request_buffering off;" in conf  # streamed to the API, no second copy in the gateway
-    for key in ("client_body_timeout", "proxy_read_timeout", "proxy_send_timeout"):
-        value = re.search(rf"{key}\s+(\d+)s;", conf)
-        assert value and int(value.group(1)) >= 1800, key
+    # Caddy faz streaming do corpo para a API por padrão (sem segunda cópia no gateway); prazos longos para envios lentos.
+    assert re.search(r"read_body\s+30m", conf)
+    for key in ("read_timeout", "write_timeout"):
+        assert re.search(rf"{key}\s+30m", conf), key
 
 
 def test_registration_screen_shows_the_limit():

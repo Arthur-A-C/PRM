@@ -1,0 +1,36 @@
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{# Central de Exportações. data-exp-* são contratos de data-exports.js. #}
+<section class="exp-shell" data-exp-root>
+  <div class="cmp-hero">
+    <div><span class="cmp-kicker">Dados</span><h2>Exporte os dados comerciais do PRM de forma organizada</h2>
+      <p>Escolha os conjuntos, os campos, o período e o formato. Arquivos grandes são gerados em segundo plano; você acompanha o progresso e baixa quando estiver pronto.</p></div>
+    <div class="cmp-hero-actions"><button type="button" class="button-secondary" data-exp-all hidden>Selecionar tudo que posso exportar</button></div>
+  </div>
+  <p class="cmp-notice" role="note">Somente dados que o seu perfil pode consultar, da sua organização. Senhas, tokens, chaves e segredos de integração nunca são exportados. Códigos e SKUs vão como texto (zeros à esquerda preservados) e células que começam com = + − @ são protegidas contra fórmulas. O arquivo fica disponível por <strong data-exp-retention>24</strong> horas e só você pode baixá-lo.</p>
+  <div class="cmp-message" data-exp-message role="status" aria-live="polite" hidden></div>
+
+  <div class="exp-layout">
+    <section class="exp-picker" aria-label="Conjuntos de dados"><div data-exp-datasets><div class="cmp-skeleton" aria-hidden="true"><span></span><span></span><span></span></div></div></section>
+    <aside class="exp-options" aria-label="Opções da exportação">
+      <div class="exp-card">
+        <h3>Opções</h3>
+        <label>Organização<select data-exp-org disabled></select></label>
+        <fieldset><legend>Período (quando aplicável)</legend><div class="exp-period"><label>De<input type="date" data-exp-from></label><label>Até<input type="date" data-exp-to></label></div></fieldset>
+        <fieldset><legend>Formato</legend>
+          <label class="cmp-check"><input type="radio" name="exp-format" value="xlsx" checked> Excel (.xlsx) · uma aba por conjunto</label>
+          <label class="cmp-check"><input type="radio" name="exp-format" value="csv"> CSV · um conjunto (vários viram ZIP)</label>
+          <label class="cmp-check"><input type="radio" name="exp-format" value="zip"> ZIP · um arquivo por módulo</label>
+          <label class="exp-inner" data-exp-inner hidden>Arquivos dentro do ZIP<select data-exp-zip-inner><option value="csv">CSV</option><option value="xlsx">Excel</option></select></label>
+        </fieldset>
+        <label class="cmp-check" data-exp-all-wrap hidden><input type="checkbox" data-exp-all-check> Exportar tudo que tenho autorização (todos os conjuntos, todos os campos)</label>
+        <div class="exp-estimate" data-exp-estimate aria-live="polite"><small>Selecione conjuntos para ver a contagem estimada.</small></div>
+        <div class="exp-actions"><button type="button" class="button-secondary" data-exp-estimate-btn>Estimar linhas</button><button type="button" class="button-primary" data-exp-create>Gerar exportação</button></div>
+      </div>
+    </aside>
+  </div>
+
+  <section class="exp-card exp-jobs">
+    <div class="exp-jobs-head"><h3>Exportações</h3><div><label class="cmp-check" data-exp-audit-wrap hidden><input type="checkbox" data-exp-audit> Ver auditoria da organização</label><button type="button" class="button-secondary" data-exp-refresh>Atualizar</button></div></div>
+    <div class="cmp-table-wrap"><table class="cmp-table exp-table"><thead><tr><th scope="col">Pedido</th><th scope="col">Conjuntos</th><th scope="col">Formato</th><th scope="col">Situação</th><th scope="col">Linhas</th><th scope="col">Expira</th><th scope="col">Ações</th></tr></thead><tbody data-exp-jobs></tbody></table></div>
+  </section>
+</section>

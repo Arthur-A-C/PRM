@@ -21,6 +21,12 @@ FIELDS = {"external_code": "SKU / código", "name": "Nome", "brand": "Marca",
           "manufacturer_code": "Código fabricante", "reference": "Referência",
           "source_url": "URL", "unit": "Unidade", "supplier": "Fornecedor", "country": "País"}
 
+# Technical catalogs may legitimately expose one column per normalized attribute.
+# Keep a finite bound against expanded spreadsheets while accepting the 256-column
+# WooCommerce/ECO matrices used by the PRM pipeline.
+MAX_COLUMNS = 512
+MAX_XLS_BYTES = 20 * 1024 * 1024
+
 
 def read_table(path, *, sheet="", max_rows=50000, header_row=1):
     """Read one sheet, never evaluate formulas/macros; bound expanded XLSX content."""
@@ -52,16 +58,30 @@ def read_table(path, *, sheet="", max_rows=50000, header_row=1):
             sheet = sheet or sheets[0]
             if sheet not in sheets:
                 raise ValueError("Aba inválida.")
-            if (workbook[sheet].max_column or 0) > 200:
-                raise ValueError("Use até 200 colunas.")
-            for index, row in enumerate(workbook[sheet].iter_rows(values_only=True)):
+            # max_column/max_row vêm do <dimension> declarado no próprio arquivo (controlado por quem envia): ele é
+            # descartado, cada linha vem só até a última célula real (Excel: no máximo 16.384 colunas) e uma célula
+            # preenchida além de MAX_COLUMNS recusa o arquivo. A largura final é medida nos dados.
+            worksheet = workbook[sheet]
+            worksheet.reset_dimensions()
+            width = 0
+            for index, row in enumerate(worksheet.iter_rows(values_only=True, max_row=max_rows + header_row + 1)):
                 if index >= max_rows + header_row:
                     raise ValueError("Limite de linhas excedido.")
-                rows.append([text_value(value) or "" for value in row])
+                values = [text_value(value) or "" for value in row]
+                while values and values[-1] == "":
+                    values.pop()
+                if len(values) > MAX_COLUMNS:
+                    raise ValueError(f"Use até {MAX_COLUMNS} colunas.")
+                width = max(width, len(values))
+                rows.append(values)
+            rows = [values + [""] * (width - len(values)) for values in rows]
         finally:
             workbook.close()
     elif suffix == ".xls":
         import xlrd
+        # xlrd carrega o arquivo inteiro na memória: limite de tamanho antes de abrir.
+        if path.stat().st_size > MAX_XLS_BYTES:
+            raise ValueError(f"Arquivo XLS acima de {MAX_XLS_BYTES // (1024 * 1024)} MiB; salve como XLSX ou CSV.")
         workbook = xlrd.open_workbook(str(path), on_demand=True)
         try:
             sheets = workbook.sheet_names()
@@ -69,8 +89,8 @@ def read_table(path, *, sheet="", max_rows=50000, header_row=1):
                 return {"sheets": sheets, "sheet": "", "headers": [], "rows": []}
             sheet = sheet or sheets[0]
             tab = workbook.sheet_by_name(sheet)
-            if tab.ncols > 200:
-                raise ValueError("Use até 200 colunas.")
+            if tab.ncols > MAX_COLUMNS:
+                raise ValueError(f"Use até {MAX_COLUMNS} colunas.")
             if tab.nrows > max_rows + header_row:
                 raise ValueError("Limite de linhas excedido.")
             rows = [[text_value(v) or "" for v in tab.row_values(i)] for i in range(tab.nrows)]
@@ -81,8 +101,8 @@ def read_table(path, *, sheet="", max_rows=50000, header_row=1):
     if len(rows) < header_row or not rows[header_row - 1]:
         raise ValueError("Arquivo sem cabeçalho.")
     headers = [str(v).strip() or f"Coluna {i+1}" for i, v in enumerate(rows[header_row - 1])]
-    if len(headers) > 200 or len(headers) != len(set(headers)):
-        raise ValueError("Use até 200 colunas, com cabeçalhos distintos.")
+    if len(headers) > MAX_COLUMNS or len(headers) != len(set(headers)):
+        raise ValueError(f"Use até {MAX_COLUMNS} colunas, com cabeçalhos distintos.")
     return {"sheets": sheets, "sheet": sheet, "headers": headers,
             "rows": rows[header_row:]}
 
@@ -105,6 +125,14 @@ def mapped_preview(path, company_code, table, mapping, header_row=1):
     rows, seen = [], set()
     for number, values in enumerate(table["rows"], header_row + 1):
         if not any(str(v).strip() for v in values):
+            continue
+        if len(values) != len(table["headers"]):
+            row = ParsedRow(number, {}, None, None)
+            row.errors.append(
+                f"Linha com {len(values)} colunas; o cabeçalho possui {len(table['headers'])}. "
+                "Corrija aspas, vírgulas ou quebras de linha no arquivo de origem."
+            )
+            rows.append(row)
             continue
         raw = dict(zip(table["headers"], values))
         get = lambda key: text_value(raw.get(mapping.get(key)))

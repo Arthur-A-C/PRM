@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.schemas.registration import RegistrationProduct
+from app.services.product_image_limits import validate_product_image_count
 
 
 COMPANIES = {"choice", "sag", "portwell"}
@@ -72,8 +73,9 @@ def create_draft(
         raise ValueError("Nome e análise técnica são obrigatórios.")
     if not pdf.startswith(b"%PDF-") or b"%%EOF" not in pdf[-1024:]:
         raise ValueError("O gerador não retornou um PDF válido.")
-    if len(processed_images) > 20 or len(pdf) > 30 * 1024 * 1024 or sum(map(len, processed_images)) + len(pdf) > 100 * 1024 * 1024:
-        raise ValueError("Rascunho excede o limite de 20 fotos ou 100 MiB.")
+    validate_product_image_count(len(processed_images))
+    if len(pdf) > 30 * 1024 * 1024 or sum(map(len, processed_images)) + len(pdf) > 100 * 1024 * 1024:
+        raise ValueError("Rascunho excede o limite total de 100 MiB.")
     root = storage_root()
     runs = root / "_runs"
     runs.mkdir(parents=True, exist_ok=True)

@@ -1,21 +1,35 @@
-<section class="panel">
-  <h2>Contas da organização</h2>
-  <p>Desenvolvedor e gestor têm as mesmas permissões nesta etapa. Vendedor acessa produtos, reuniões, cards, calendário e alertas, sem importações ou integrações.</p>
-  <nav aria-label="Criar contas">
-    <a class="button-secondary" href="/contas/criar/desenvolvedor">Criar desenvolvedor</a>
-    <a class="button-secondary" href="/contas/criar/gestor">Criar gestor</a>
-    <a class="button-secondary" href="/contas/criar/vendedor">Criar vendedor</a>
-  </nav>
-  {% if account_role %}
-  <h3>Nova conta: {{ account_role|capitalize }}</h3>
-  <p>A conta pertencerá à sua organização. Estes links exigem acesso administrativo; não são convites públicos.</p>
-  {% if request.query_params.get('criada') == '1' %}<p role="status">Conta criada. O novo usuário já pode entrar com o e-mail e a senha definidos.</p>{% endif %}
-  <form method="post" action="/contas/criar/{{ account_role }}" autocomplete="off">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label for="account-name">Nome</label><input id="account-name" name="name" required maxlength="200">
-    <label for="account-email">E-mail</label><input id="account-email" name="email" type="email" required maxlength="320" autocomplete="off">
-    <label for="account-password">Senha (mínimo 6 caracteres)</label><input id="account-password" name="password" type="password" required minlength="6" maxlength="1024" autocomplete="new-password">
-    <button type="submit">Criar {{ account_role }}</button>
-  </form>
-  {% endif %}
+{# Gestão de contas: nível de acesso escolhido em cartões (mesmos links /contas/criar/<nível>) e formulário ao lado.
+   Campos, rota e CSRF do formulário não mudaram. #}
+{% set account_roles = [
+  ('desenvolvedor', 'Desenvolvedor', 'Mesmas permissões do gestor nesta etapa.'),
+  ('gestor', 'Gestor', 'Importações, integrações, digitalização e gestão de contas.'),
+  ('vendedor', 'Vendedor', 'Produtos, reuniões, cards, calendário e alertas, sem importações ou integrações.')] %}
+<section class="panel prm-accounts">
+  <header class="prm-accounts-head">
+    <h2>Contas da organização</h2>
+    <p>Crie acessos para pessoas da sua organização. Escolha o nível de acesso para abrir o formulário.</p>
+  </header>
+  <div class="prm-accounts-body">
+    <nav class="prm-role-list" aria-label="Criar contas">
+      {% for key, label, hint in account_roles %}
+      <a class="prm-role" href="/contas/criar/{{ key }}"{% if account_role == key %} aria-current="true"{% endif %}><strong>Criar {{ label|lower }}</strong><span>{{ hint }}</span></a>
+      {% endfor %}
+    </nav>
+    {% if account_role %}
+    <div class="prm-account-form">
+      <h3>Nova conta: {{ account_role|capitalize }}</h3>
+      <p>A conta pertencerá à sua organização. Estes links exigem acesso administrativo; não são convites públicos.</p>
+      {% if request.query_params.get('criada') == '1' %}<p class="prm-account-ok" role="status">Conta criada. O novo usuário já pode entrar com o e-mail e a senha definidos.</p>{% endif %}
+      <form method="post" action="/contas/criar/{{ account_role }}" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="account-name">Nome</label><input id="account-name" name="name" required maxlength="200">
+        <label for="account-email">E-mail</label><input id="account-email" name="email" type="email" required maxlength="320" autocomplete="off">
+        <label for="account-password">Senha (mínimo 12 caracteres)</label><input id="account-password" name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password">
+        <button type="submit">Criar {{ account_role }}</button>
+      </form>
+    </div>
+    {% else %}
+    <div class="prm-account-form is-empty"><p>Selecione ao lado o nível de acesso da nova conta.</p></div>
+    {% endif %}
+  </div>
 </section>

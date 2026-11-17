@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 import pymupdf
 
 from app.services.digitalization_storage import validate_sku
+from app.services.product_image_limits import validate_product_image_count
 from app.services.registration_files import IMAGE_EXTENSIONS, DOCUMENT_EXTENSIONS, DOCUMENT_ROLES
 
 log = logging.getLogger(__name__)
@@ -151,8 +152,9 @@ def _folder_products(archive, entries, directories, settings, delimiter, company
                 raise ValueError("PDF de origem ausente ou ambíguo; informe datasheet_original no CSV complementar.")
             primary = candidates[0]
             images = [key for key, _ in files if PurePosixPath(key).suffix in IMAGE_EXTENSIONS]
-            if len(images) > 20 or len(pdfs) > 5:
-                raise ValueError("Limite por produto: 20 imagens e 5 PDFs.")
+            validate_product_image_count(len(images))
+            if len(pdfs) > 5:
+                raise ValueError("Limite de 5 PDFs por produto.")
             if sum(entries[k].file_size for k, _ in files) > 60 * 1024**2:
                 raise ValueError("Arquivos do produto excedem 60 MiB.")
             for number, (key, name) in enumerate(sorted(files), 1):

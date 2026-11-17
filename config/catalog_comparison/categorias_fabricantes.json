@@ -1,0 +1,29 @@
+{
+  "versao": "categorias-fabricantes-1.0.0",
+  "descricao": "Classificação dos catálogos oficiais de fabricantes coletados pelo Radar (formato prm-catalogo-fabricante-1) no vocabulário de famílias do Comparador. Os títulos desses catálogos são códigos e nomes comerciais em inglês, que as regras de título em português não reconhecem; a classificação usa a árvore de categorias publicada pelo fabricante e, só quando ela está vazia ou fora do alfabeto latino, o nome do produto. Cada regra é uma expressão regular aplicada ao texto normalizado 'categoria | título'; vale a primeira que casar. Sem regra aplicável, a família fica pendente (nunca forçada). Famílias novas (que não existem no catálogo próprio) aparecem como lacuna; domínios novos aparecem como lacuna fora do foco atual.",
+  "origem": "Proposta a partir das categorias reais coletadas em 09/11/2026 (SinceVision 188 registros, BEA Sensors Asia 245); requer homologação por responsável técnico.",
+  "fontes": {
+    "sincevision": [
+      ["\\bcable\\b", "sensores", "cabo_sensor", "a_detalhar", "acessorio"],
+      ["\\bcontroller\\b", "sensores", "controlador_sensor", "a_detalhar", "acessorio"],
+      ["product accessories", "sensores", "acessorio_sensor", "a_detalhar", "acessorio"],
+      ["laser displacement|spectral confocal", "sensores", "sensor_deslocamento", "a_detalhar", "produto"],
+      ["3d laser profiler", "sensores", "perfilometro_laser", "3d", "produto"],
+      ["through-beam edge sensor", "sensores", "sensor_borda", "optico", "produto"],
+      ["full spectrum sensor", "sensores", "sensor_cor", "espectral", "produto"],
+      ["high-speed camera|scmos camera|scientific imaging", "visao", "camera_cientifica", "a_detalhar", "produto"]
+    ],
+    "beasensors-asia": [
+      ["remote control", "automacao_portas", "acessorio_porta", "controle_remoto", "acessorio"],
+      ["^accessories\\b", "automacao_portas", "acessorio_porta", "a_detalhar", "acessorio"],
+      ["push plate|magic switch|knowing act|eas rf", "automacao_portas", "acionador_porta", "a_detalhar", "produto"],
+      ["automatic guided|autonomous mobile|automatic forklift", "sensores", "scanner_laser", "agv", "produto"],
+      ["vehicle|traffic|toll gates|parking", "sensores", "scanner_laser", "veicular", "produto"],
+      ["artwork protection|perimeter protection", "seguranca_eletronica", "sensor_perimetral", "laser", "produto"],
+      ["pedestrian entrance|industrial doors|sliding gates|barriers|sliding doors|swing doors|revolving doors|escalator|platform screen|tram doors|bus doors|automated windows|turnstiles|loading docks", "automacao_portas", "sensor_porta_automatica", "a_detalhar", "produto"],
+      ["\\bleuze\\b|\\brsl ?\\d", "seguranca_maquinas", "sensor_optico_seguranca", "scanner_laser", "produto"],
+      ["\\blzr\\b", "sensores", "scanner_laser", "a_detalhar", "produto"],
+      ["\\b(ixio|eagle|condor|falcon|flatscan|vio|microcell|focus|fly|flyup|flycatcher|swan|colibri|orascan|1safe|4safe|eye-tech|matrix|evoloop|elix|cgs|gs-1|ns-j)\\b", "automacao_portas", "sensor_porta_automatica", "a_detalhar", "produto"]
+    ]
+  }
+}

@@ -1249,6 +1249,100 @@ details.pl-group > summary.pl-group-title { cursor: pointer; color: var(--cc-ink
 .prm-sheet-ask textarea { min-height: 6rem; }
 .prm-sheet-ask p { margin: 0; color: var(--cc-ink-2); font-size: var(--ui-text-md); }
 
+/* ===== 26. Central de notificações (sino, painel e avisos flutuantes) =====
+   Sino ao lado do usuário no cabeçalho; painel compacto não modal alinhado ao sino (folha de largura total no celular);
+   avisos no canto superior direito, abaixo do cabeçalho. Só tokens do design system. */
+.prm-notify { position: relative; display: inline-flex; }
+:root .workspace-shell .cc-header .prm-notify-bell:not(#\#) { position: relative; display: inline-grid; place-items: center; width: 2.6rem; min-width: 2.6rem; min-height: 2.6rem; padding: 0;
+  border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-ink); box-shadow: none; cursor: pointer; transition: border-color var(--ui-fast, .15s), background-color var(--ui-fast, .15s); }
+:root .workspace-shell .cc-header .prm-notify-bell:not(#\#):hover, .prm-notify.is-open .prm-notify-bell { border-color: var(--cc-line-strong); background: var(--cc-surface-2); }
+.prm-notify-bell .workspace-icon { width: 1.15rem; height: 1.15rem; }
+.prm-notify-bell.has-unread .workspace-icon { color: var(--cc-ink); }
+.prm-notify-badge { position: absolute; top: -.35rem; right: -.35rem; min-width: 1.15rem; height: 1.15rem; padding: 0 .3rem; border: 2px solid var(--cc-surface); border-radius: 999px;
+  background: var(--cc-alert); color: #fff; font-size: .62rem; font-weight: 750; line-height: .8rem; text-align: center; font-variant-numeric: tabular-nums; }
+.prm-notify-badge[hidden] { display: none; }
+
+.prm-notify-panel { position: absolute; top: calc(100% + .5rem); right: 0; z-index: 95; display: flex; flex-direction: column; width: min(25.5rem, calc(100vw - 2rem)); max-height: min(36rem, calc(100dvh - 6rem));
+  overflow: hidden; border: 1px solid var(--cc-line); border-radius: 14px; background: var(--cc-surface); color: var(--cc-ink); box-shadow: var(--cc-shadow-lift); text-align: left; }
+.prm-notify-panel[hidden] { display: none; }
+.prm-notify-panel:focus { outline: none; }
+@media (prefers-reduced-motion: no-preference) { .prm-notify-panel:not([hidden]) { animation: prm-notify-in .16s ease-out; } }
+@keyframes prm-notify-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.prm-notify-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .85rem 1rem .7rem; border-bottom: 1px solid var(--cc-line); }
+.prm-notify-head h2 { margin: 0; font-size: var(--ui-text-lg, 1rem); font-weight: 700; letter-spacing: -.01em; }
+:root .prm-notify-head .prm-notify-readall:not(#\#), :root .prm-notify-foot .prm-notify-more:not(#\#) { min-height: auto; padding: .3rem .45rem; border: 0; border-radius: 6px; background: none; color: var(--accent);
+  font-size: var(--ui-text-sm); font-weight: 650; box-shadow: none; cursor: pointer; }
+:root .prm-notify-head .prm-notify-readall:not(#\#):hover:not(:disabled), :root .prm-notify-foot .prm-notify-more:not(#\#):hover { background: var(--accent-soft); }
+:root .prm-notify-head .prm-notify-readall:not(#\#):disabled { color: var(--cc-ink-3); cursor: default; }
+.prm-notify-body { flex: 1 1 auto; min-height: 6rem; overflow-y: auto; overscroll-behavior: contain; }
+.prm-notify-section h3 { position: sticky; top: 0; z-index: 1; margin: 0; padding: .55rem 1rem .35rem; background: var(--cc-surface); color: var(--cc-ink-3);
+  font-size: var(--ui-text-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.prm-notify-list { margin: 0; padding: 0 .4rem .4rem; list-style: none; }
+.prm-notify-item { position: relative; display: flex; align-items: flex-start; border-radius: 10px; }
+.prm-notify-item + .prm-notify-item { margin-top: 2px; }
+.prm-notify-item:hover, .prm-notify-item:focus-within { background: var(--cc-surface-2); }
+.prm-notify-link { position: relative; display: flex; flex: 1 1 auto; gap: .7rem; min-width: 0; padding: .65rem .6rem .65rem 1.15rem; border-radius: 10px; color: inherit; text-decoration: none; }
+.prm-notify-link:focus-visible { outline: 2px solid var(--cc-focus, var(--accent)); outline-offset: -2px; }
+.prm-notify-dot { position: absolute; top: 1.05rem; left: .45rem; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); }
+.prm-notify-icon { display: inline-grid; flex: none; place-items: center; width: 2rem; height: 2rem; border-radius: 8px; background: var(--cc-surface-3, var(--cc-surface-2)); color: var(--cc-ink-2); }
+.prm-notify-icon .workspace-icon { width: 1rem; height: 1rem; }
+.prm-notify-item.tone-alert .prm-notify-icon { background: var(--cc-alert-soft); color: var(--cc-alert); }
+.prm-notify-item.tone-warn .prm-notify-icon { background: var(--cc-warn-soft); color: var(--cc-warn); }
+.prm-notify-item.tone-info .prm-notify-icon { background: var(--accent-soft); color: var(--accent); }
+.prm-notify-item.is-resolved .prm-notify-icon { background: var(--cc-surface-2); color: var(--cc-ink-3); }
+.prm-notify-copy { display: grid; gap: .15rem; min-width: 0; }
+.prm-notify-meta { display: flex; flex-wrap: wrap; gap: .3rem; color: var(--cc-ink-3); font-size: var(--ui-text-xs); }
+.prm-notify-title { overflow-wrap: anywhere; color: var(--cc-ink-2); font-size: var(--ui-text-md); font-weight: 600; line-height: 1.3; }
+.prm-notify-item.is-unread .prm-notify-title { color: var(--cc-ink); font-weight: 700; }
+.prm-notify-text { display: -webkit-box; overflow: hidden; color: var(--cc-ink-2); font-size: var(--ui-text-sm); line-height: 1.4; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.prm-notify-chips { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .2rem; }
+.prm-notify-chip { padding: .05rem .4rem; border: 1px solid var(--cc-line); border-radius: 999px; color: var(--cc-ink-3); font-size: var(--ui-text-xs); font-weight: 600; }
+.prm-notify-chip.is-high { border-color: transparent; background: var(--cc-alert-soft); color: var(--cc-alert); }
+:root .prm-notify-item .prm-notify-mark:not(#\#) { display: inline-grid; flex: none; place-items: center; width: 2rem; min-width: 2rem; height: 2rem; min-height: 2rem; margin: .6rem .4rem 0 0; padding: 0;
+  border: 1px solid transparent; border-radius: 8px; background: none; color: var(--cc-ink-3); box-shadow: none; cursor: pointer; opacity: .7; }
+:root .prm-notify-item .prm-notify-mark:not(#\#):hover, :root .prm-notify-item .prm-notify-mark:not(#\#):focus-visible { border-color: var(--cc-line); background: var(--cc-surface); color: var(--cc-ok, var(--accent)); opacity: 1; }
+.prm-notify-mark .workspace-icon { width: .95rem; height: .95rem; }
+.prm-notify-empty { display: grid; justify-items: center; gap: .35rem; padding: 2.2rem 1.5rem; color: var(--cc-ink-2); font-size: var(--ui-text-sm); text-align: center; }
+.prm-notify-empty .workspace-icon { width: 1.6rem; height: 1.6rem; margin-bottom: .2rem; color: var(--cc-ink-3); }
+.prm-notify-empty strong { color: var(--cc-ink); font-size: var(--ui-text-md); }
+.prm-notify-empty .button-secondary { margin-top: .5rem; }
+.prm-notify-skeleton { display: grid; gap: .7rem; padding: 1rem; }
+.prm-notify-skeleton span { height: 2.6rem; border-radius: 10px; background: linear-gradient(90deg, var(--cc-surface-2), var(--cc-surface-3, var(--cc-surface-2)), var(--cc-surface-2)); background-size: 200% 100%; }
+@media (prefers-reduced-motion: no-preference) { .prm-notify-skeleton span { animation: prm-notify-shimmer 1.2s linear infinite; } }
+@keyframes prm-notify-shimmer { to { background-position: -200% 0; } }
+.prm-notify-foot { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .6rem 1rem; border-top: 1px solid var(--cc-line); background: var(--cc-surface-2); font-size: var(--ui-text-sm); }
+.prm-notify-foot a { margin-left: auto; color: var(--accent); font-weight: 650; text-decoration: none; }
+.prm-notify-foot a:hover { text-decoration: underline; }
+
+/* Avisos flutuantes: não bloqueiam a página (só os cartões recebem clique) e ficam abaixo do cabeçalho. */
+.prm-ntoasts { position: fixed; top: 5.25rem; right: 1.25rem; z-index: 85; display: grid; gap: .5rem; width: min(23rem, calc(100vw - 2rem)); pointer-events: none; }
+.prm-ntoasts:empty { display: none; }
+.prm-ntoast { display: flex; align-items: flex-start; gap: .65rem; padding: .75rem .65rem .75rem .8rem; border: 1px solid var(--cc-line); border-left: 3px solid var(--accent); border-radius: 12px;
+  background: var(--cc-surface); color: var(--cc-ink); box-shadow: var(--cc-shadow-lift); pointer-events: auto; }
+.prm-ntoast.tone-alert { border-left-color: var(--cc-alert); } .prm-ntoast.tone-warn { border-left-color: var(--cc-warn); }
+.prm-ntoast-icon { display: inline-grid; flex: none; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
+.prm-ntoast.tone-alert .prm-ntoast-icon { background: var(--cc-alert-soft); color: var(--cc-alert); } .prm-ntoast.tone-warn .prm-ntoast-icon { background: var(--cc-warn-soft); color: var(--cc-warn); }
+.prm-ntoast-icon .workspace-icon { width: 1rem; height: 1rem; }
+.prm-ntoast-copy { flex: 1 1 auto; min-width: 0; }
+.prm-ntoast-copy strong { display: block; font-size: var(--ui-text-md); line-height: 1.3; }
+.prm-ntoast-copy p { display: -webkit-box; margin: .15rem 0 0; overflow: hidden; color: var(--cc-ink-2); font-size: var(--ui-text-sm); line-height: 1.4; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.prm-ntoast-actions { display: flex; flex: none; align-items: center; gap: .2rem; }
+:root .prm-ntoast .prm-ntoast-open:not(#\#) { min-height: auto; padding: .3rem .55rem; border: 0; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: var(--ui-text-sm); font-weight: 700; text-decoration: none; box-shadow: none; cursor: pointer; }
+:root .prm-ntoast .prm-ntoast-close:not(#\#) { width: 1.9rem; min-width: 1.9rem; height: 1.9rem; min-height: 1.9rem; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--cc-ink-3); font-size: 1.15rem; line-height: 1; box-shadow: none; cursor: pointer; }
+:root .prm-ntoast .prm-ntoast-close:not(#\#):hover { background: var(--cc-surface-2); color: var(--cc-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .prm-ntoast { animation: prm-ntoast-in .2s ease-out; }
+  .prm-ntoast.is-leaving { opacity: 0; transform: translateX(8px); transition: opacity .18s, transform .18s; }
+}
+@keyframes prm-ntoast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 600px) {
+  .prm-notify { position: static; }
+  .prm-notify-panel { position: fixed; top: 4.4rem; right: .5rem; left: .5rem; width: auto; max-height: calc(100dvh - 5rem); }
+  .prm-ntoasts { top: 5rem; right: 1rem; left: 1rem; width: auto; }  /* abaixo do cabeçalho: o sino continua visível */
+  :root .workspace-shell .cc-header .prm-notify-bell:not(#\#) { width: 2.4rem; min-width: 2.4rem; min-height: 2.4rem; }
+}
+
 /* ===== 19. Acessibilidade e movimento ===== */
 :root :focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {

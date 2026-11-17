@@ -1,0 +1,124 @@
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<section class="cmp-shell" data-cmp-root data-can-review="{{ 'true' if user.role in ['gestor', 'desenvolvedor'] else 'false' }}">
+  <header class="cmp-head">
+    <div>
+      <span class="cmp-kicker">Comparação de catálogos</span>
+      <h2>Portwell e Choice × Eco Automação e Dimensional</h2>
+      <p>Cada registro das quatro fontes recebe um estado final rastreável. Similaridade de texto só ordena candidatos; equivalência exige requisitos técnicos com evidência. Nenhuma IA é usada na análise.</p>
+    </div>
+    <div class="cmp-run" data-cmp-run aria-live="polite">Carregando execução…</div>
+  </header>
+  <div class="cmp-message" data-cmp-message role="status" hidden></div>
+
+  <nav class="cmp-tabs" aria-label="Áreas do comparador" role="tablist">
+    <button type="button" role="tab" class="is-active" data-cmp-view="overview">Visão geral</button>
+    <button type="button" role="tab" data-cmp-view="pairs">Comparador</button>
+    <button type="button" role="tab" data-cmp-view="coverage">Cobertura por registro</button>
+    <button type="button" role="tab" data-cmp-view="prices">Preços</button>
+    <button type="button" role="tab" data-cmp-view="issues">Dados a verificar</button>
+    <button type="button" role="tab" data-cmp-view="queue">Fila de revisão</button>
+    <button type="button" role="tab" data-cmp-view="families">Famílias e perfis</button>
+  </nav>
+
+  <section class="cmp-view" data-cmp-panel="overview">
+    <div class="cmp-metrics" data-cmp-sources></div>
+    <article class="panel"><h3>Quanto conseguimos atender</h3>
+      <p class="cmp-help">Percentuais sobre todo o catálogo elegível. Potencial não significa equivalência homologada. O grupo usa a união de registros, sem somar percentuais de Choice e Portwell.</p>
+      <div class="cmp-coverage-grid" data-cmp-coverage-metrics></div>
+    </article>
+    <div class="cmp-grid-two">
+      <article class="panel"><h3>Estado final por fonte</h3><div data-cmp-states></div></article>
+      <article class="panel"><h3>Verificações da seção 7 (valores medidos)</h3><div data-cmp-checks></div></article>
+    </div>
+    <article class="panel cmp-quality-summary" data-cmp-quality-summary hidden></article>
+    <article class="panel">
+      <div class="cmp-panel-title"><h3>Cobertura dos concorrentes por família</h3>
+        <label class="cmp-inline">Mostrar <select data-cmp-family-limit><option value="25">25 maiores</option><option value="60">60 maiores</option><option value="9999">todas</option></select></label></div>
+      <div class="cmp-legend" data-cmp-legend></div>
+      <div class="cmp-bars" data-cmp-bars></div>
+    </article>
+  </section>
+
+  <section class="cmp-view" data-cmp-panel="pairs" hidden>
+    <form class="cmp-toolbar" data-cmp-pair-filters>
+      <label>Busca<input name="q" type="search" maxlength="120" placeholder="Título ou código"></label>
+      <label>Decisão<select name="decision" data-cmp-decisions><option value="">Todas</option></select></label>
+      <label>Família<select name="family" data-cmp-families><option value="">Todas</option></select></label>
+      <label>Empresa<select name="own_source"><option value="">Portwell e Choice</option><option value="portwell">Portwell</option><option value="choice">Choice</option></select></label>
+      <label>Concorrente<select name="external_source"><option value="">Eco e Dimensional</option><option value="eco">Eco</option><option value="dimensional">Dimensional</option></select></label>
+      <button type="submit" class="button-primary">Filtrar</button>
+      <a class="button-secondary" data-cmp-export="pares" href="#">Exportar CSV</a>
+    </form>
+    <div class="cmp-count" data-cmp-pairs-count></div>
+    <div class="table-scroll"><table class="cmp-table"><thead><tr><th>Concorrente</th><th>Nosso item</th><th>Família</th><th>Decisão</th><th>Motivo</th><th>Preço</th></tr></thead><tbody data-cmp-pairs></tbody></table></div>
+    <div class="cmp-pagination" data-cmp-pairs-pages></div>
+  </section>
+
+  <section class="cmp-view" data-cmp-panel="coverage" hidden>
+    <form class="cmp-toolbar" data-cmp-coverage-filters>
+      <label>Busca<input name="q" type="search" maxlength="120" placeholder="Título ou ID"></label>
+      <label>Sentido<select name="direction"><option value="externo">Concorrente → nosso</option><option value="proprio">Nosso → concorrente</option></select></label>
+      <label>Fonte<select name="source" data-cmp-source-select><option value="">Todas</option><option value="eco">Eco</option><option value="dimensional">Dimensional</option><option value="portwell">Portwell</option><option value="choice">Choice</option></select></label>
+      <label>Classificação<select name="grupo" data-cmp-groups><option value="">Todas</option></select></label>
+      <label>Estado<select name="state" data-cmp-states-select><option value="">Todos</option></select></label>
+      <label>Família<select name="family" data-cmp-families><option value="">Todas</option></select></label>
+      <button type="submit" class="button-primary">Filtrar</button>
+      <a class="button-secondary" data-cmp-export="cobertura" href="#">Exportar CSV</a>
+    </form>
+    <div class="cmp-count" data-cmp-coverage-count></div>
+    <div class="table-scroll"><table class="cmp-table"><thead><tr><th>Registro</th><th>Família</th><th>Estado</th><th>Motivo</th><th>Por contraparte</th><th></th></tr></thead><tbody data-cmp-coverage></tbody></table></div>
+    <div class="cmp-pagination" data-cmp-coverage-pages></div>
+  </section>
+
+  <section class="cmp-view" data-cmp-panel="prices" hidden>
+    <article class="panel"><h3>Diferença de preço em pares tecnicamente elegíveis</h3>
+      <p class="cmp-help">Diferença = 100 × (nosso ÷ concorrente − 1), em Decimal, somente quando moeda, condição, unidade, data e tributos estão confirmados nos dois lados. Positivo = nosso preço maior.</p>
+      <div data-cmp-price-summary></div><div class="cmp-histogram" data-cmp-histogram></div></article>
+    <article class="panel"><h3>Motivos de bloqueio nos pares retidos</h3><div data-cmp-price-blocks></div>
+      <p class="cmp-help"><a data-cmp-export="ofertas" href="#">Exportar ofertas (CSV)</a> — preços ocultos aparecem como “oculto” para quem não tem permissão.</p></article>
+  </section>
+
+  <section class="cmp-view" data-cmp-panel="issues" hidden>
+    <p class="cmp-help">Dados faltantes, incorretos ou não verificados encontrados na análise, um registro por problema. Nada foi corrigido na origem: cada linha indica o que verificar e a ação recomendada.</p>
+    <div class="cmp-notes" data-cmp-quality-notes></div>
+    <div class="cmp-metrics" data-cmp-quality-cards></div>
+    <article class="panel"><h3>Problemas encontrados</h3>
+      <div class="table-scroll"><table class="cmp-table cmp-compact cmp-quality-types"><thead><tr><th>Problema</th><th>Categoria</th><th>Severidade</th><th>Registros</th><th>Por fonte</th><th>Ação recomendada</th></tr></thead><tbody data-cmp-quality-types></tbody></table></div></article>
+    <form class="cmp-toolbar" data-cmp-issue-filters>
+      <label>Busca<input name="q" type="search" maxlength="120" placeholder="Título, ID ou detalhe"></label>
+      <label>Fonte<select name="source"><option value="">Todas</option><option value="portwell">Portwell</option><option value="choice">Choice</option><option value="eco">Eco</option><option value="dimensional">Dimensional</option></select></label>
+      <label>Categoria<select name="category"><option value="">Todas</option><option value="incorreto">Dados incorretos</option><option value="faltante">Dados faltantes</option><option value="nao_verificado">Não verificado</option><option value="pacote">Pendência do pacote</option><option value="corrigido">Corrigido na leitura</option></select></label>
+      <label>Severidade<select name="severity"><option value="">Todas</option><option value="alta">Alta</option><option value="media">Média</option><option value="baixa">Baixa</option></select></label>
+      <label>Problema<select name="code" data-cmp-issue-codes><option value="">Todos</option></select></label>
+      <button type="submit" class="button-primary">Filtrar</button>
+      <a class="button-secondary" data-cmp-export="pendencias" href="#">Exportar CSV</a>
+    </form>
+    <div class="cmp-count" data-cmp-issues-count></div>
+    <div class="table-scroll"><table class="cmp-table"><thead><tr><th>Registro</th><th>Problema</th><th>Detalhe</th><th>Ação</th></tr></thead><tbody data-cmp-issues></tbody></table></div>
+    <div class="cmp-pagination" data-cmp-issues-pages></div>
+  </section>
+
+  <section class="cmp-view" data-cmp-panel="queue" hidden>
+    <p class="cmp-help">Candidatos decididos por regra que aguardam validação humana. A decisão registrada prevalece em todas as próximas execuções.</p>
+    <form class="cmp-toolbar" data-cmp-queue-filters>
+      <label>Família<select name="family" data-cmp-families><option value="">Todas</option></select></label>
+      <label>Busca<input name="q" type="search" maxlength="120"></label>
+      <button type="submit" class="button-primary">Filtrar</button>
+      <a class="button-secondary" data-cmp-export="fila" href="#">Exportar fila (CSV)</a>
+    </form>
+    <div class="cmp-count" data-cmp-queue-count></div>
+    <div class="table-scroll"><table class="cmp-table"><thead><tr><th>Concorrente</th><th>Nosso item</th><th>Família</th><th>Motivo</th><th></th></tr></thead><tbody data-cmp-queue></tbody></table></div>
+    <div class="cmp-pagination" data-cmp-queue-pages></div>
+  </section>
+
+  <section class="cmp-view" data-cmp-panel="families" hidden>
+    <article class="panel"><h3>Matriz família × fonte</h3><p class="cmp-help">Contagens por família e fonte: total, classificação pendente, pesquisados, com candidato, confirmados, inconclusivos, sem candidato e elegíveis a preço.</p>
+      <div class="table-scroll"><table class="cmp-table cmp-matrix"><thead><tr><th>Sentido</th><th>Fonte</th><th>Família</th><th>Total</th><th>Classif. pendente</th><th>Pesquisados</th><th>Com candidato</th><th>Confirmados</th><th>Inconclusivos</th><th>Sem candidato</th><th>Elegíveis a preço</th><th>Perfil</th></tr></thead><tbody data-cmp-matrix></tbody></table></div></article>
+    <article class="panel"><h3>Fila de definição de requisitos</h3><div data-cmp-requirements></div></article>
+  </section>
+
+  <dialog class="cmp-dialog" data-cmp-dialog aria-labelledby="cmp-dialog-title">
+    <div class="cmp-dialog-head"><div><span class="cmp-kicker">Detalhe do par</span><h3 id="cmp-dialog-title" data-cmp-dialog-title>Par</h3></div><button type="button" data-cmp-close aria-label="Fechar">×</button></div>
+    <div class="cmp-dialog-body" data-cmp-detail></div>
+  </dialog>
+</section>

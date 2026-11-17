@@ -1,36 +1,85 @@
 name: prm-docker
 
-# Safe default: isolated database, empty Docker volumes, no .env credentials.
+# PRM completo em um único arquivo (substitui os overlays acumulados até 12/11/2026).
+#
+#   internet ──443/80──▶ gateway (Caddy, HTTPS automático) ──▶ api ──▶ db (rede interna, sem porta publicada)
+#                                                              workers ┘
+#
+# Todos os valores sensíveis vêm do arquivo .env ao lado deste (nunca versionado); ver .env.example e
+# docs/DEPLOY_INTERNET.md. O compose recusa subir se uma variável obrigatória estiver vazia.
+
 x-environment: &environment
-  PRM_DATABASE_URL: postgresql+psycopg://prm:local-test-only@db:5432/prm_docker
-  PRM_ENVIRONMENT: docker-development
+  PRM_DATABASE_URL: postgresql+psycopg://prm:${PRM_DB_PASSWORD:?defina PRM_DB_PASSWORD (alfanumerica, 32+ caracteres)}@db:5432/prm_docker
+  PRM_ENVIRONMENT: production
+
+  # Sessão: cookie só por HTTPS e Host restrito ao domínio público (fixos: não dependem do .env).
   PRM_SESSION_COOKIE_NAME: prm_docker_session
   PRM_CSRF_COOKIE_NAME: prm_docker_csrf
+  PRM_SESSION_COOKIE_SECURE: "true"
+  PRM_ALLOWED_HOSTS: "${PRM_ALLOWED_HOSTS:-${PRM_PUBLIC_HOST:?defina PRM_PUBLIC_HOST, ex. prm.empresa.com.br}}"
+
   PRM_PRODUCT_STORAGE_ROOT: /app/data/products
   PRM_PUBLISH_STORAGE_DIR: /app/data/store_publish
   PRM_BATCH_STORAGE_DIR: /app/data/datasheet_batches
   PRM_STORE_STATUS_DIR: /app/data/integrations
   PRM_MEETING_STORAGE_DIR: /app/data/meetings
+  PRM_SUPPLIER_STORAGE_DIR: /app/data/products/suppliers
   PRM_IMAGE_TOOL_ROOTS: /mnt/prm-fotos
   PRM_REGISTRATION_CHOICE_ROOT: /app/data/products
   PRM_REGISTRATION_SAG_ROOT: /app/data/products
   PRM_REGISTRATION_PORTWELL_ROOT: /app/data/products
-  PRM_PUBLISH_ENABLED: "false"
   PRM_DOCKER_WORKERS_ENABLED: "true"
 
-x-app: &app
-  image: prm:local
-  build: .
+  # Limites de envio usados em produção (antes em compose.upload-grande / catalog-delete).
+  PRM_UPLOAD_MAX_FILE_MIB: "1024"
+  PRM_CATALOG_UPLOAD_MIB: "200"
+  PRM_MAX_IMPORT_ROWS: "100000"
+
+  # Organização autorizada para operações das lojas.
+  PRM_STORE_ORGANIZATION_ID: ${PRM_STORE_ORGANIZATION_ID:?defina PRM_STORE_ORGANIZATION_ID}
+  # URLs públicas das lojas (as credenciais ficam em x-store-credentials, só nos serviços que falam com as lojas).
+  CHOICE_WC_URL: ${CHOICE_WC_URL:-}
+  SAG_WC_URL: ${SAG_WC_URL:-}
+  PORTWELL_WC_URL: ${PORTWELL_WC_URL:-}
+
+  # Travas de produção (app/services/store_write_gate.py): sem "true", nenhuma gravação chega às lojas.
+  PRM_PUBLISH_ENABLED: ${PRM_PUBLISH_ENABLED:-false}
+  PRM_REMOVAL_PRODUCTION_ALLOWED: ${PRM_REMOVAL_PRODUCTION_ALLOWED:-false}
+  # Remoção: quem aprova o Dry Run não pode executá-lo (false desliga a regra).
+  PRM_STORE_FOUR_EYES: ${PRM_STORE_FOUR_EYES:-true}
+
+# Credenciais das lojas: só api, worker-registration e worker-removal recebem.
+x-store-credentials: &store-credentials
+  CHOICE_WC_KEY: ${CHOICE_WC_KEY:-}
+  CHOICE_WC_SECRET: ${CHOICE_WC_SECRET:-}
+  CHOICE_WP_USER: ${CHOICE_WP_USER:-}
+  CHOICE_WP_APP_PASSWORD: ${CHOICE_WP_APP_PASSWORD:-}
+  SAG_WC_KEY: ${SAG_WC_KEY:-}
+  SAG_WC_SECRET: ${SAG_WC_SECRET:-}
+  SAG_WP_USER: ${SAG_WP_USER:-}
+  SAG_WP_APP_PASSWORD: ${SAG_WP_APP_PASSWORD:-}
+  PORTWELL_WC_KEY: ${PORTWELL_WC_KEY:-}
+  PORTWELL_WC_SECRET: ${PORTWELL_WC_SECRET:-}
+  PORTWELL_WP_USER: ${PORTWELL_WP_USER:-}
+  PORTWELL_WP_APP_PASSWORD: ${PORTWELL_WP_APP_PASSWORD:-}
+
+x-hardening: &hardening
   init: true
   restart: unless-stopped
-  environment: *environment
-  networks: [isolated]
   security_opt: [no-new-privileges:true]
   cap_drop: [ALL]
   stop_grace_period: 45s
+  pids_limit: 512
   logging:
     driver: json-file
     options: {max-size: "10m", max-file: "5"}
+
+x-app: &app
+  <<: *hardening
+  image: prm:${PRM_IMAGE_TAG:-geral}
+  build: .
+  environment: *environment
+  networks: [isolated, ingress]
   volumes:
     - store-publish:/app/data/store_publish
     - datasheet-batches:/app/data/datasheet_batches
@@ -46,27 +95,50 @@ x-app: &app
   depends_on:
     db: {condition: service_healthy}
 
+
 services:
+
   gateway:
-    image: nginx:1.28-alpine
+    image: caddy:2.10.2-alpine
     restart: unless-stopped
-    ports: ["127.0.0.1:${PRM_DOCKER_PORT:-8001}:8000"]
-    networks: [isolated, ingress]
-    volumes: ["./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports:
+      - "${PRM_HTTP_BIND:-0.0.0.0}:${PRM_HTTP_PORT:-80}:80"
+      - "${PRM_HTTP_BIND:-0.0.0.0}:${PRM_HTTPS_PORT:-443}:443"
+      - "${PRM_HTTP_BIND:-0.0.0.0}:${PRM_HTTPS_PORT:-443}:443/udp"
+    environment:
+      PRM_PUBLIC_HOST: ${PRM_PUBLIC_HOST:?defina PRM_PUBLIC_HOST}
+      # acme = certificado público Let's Encrypt (produção); internal = CA local do Caddy (homologação).
+      PRM_TLS_MODE: ${PRM_TLS_MODE:-acme}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data          # certificados: preservar entre atualizações
+      - caddy-config:/config
+    networks:
+      ingress:
+        ipv4_address: ${PRM_GATEWAY_IP:-172.16.250.10}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 256m
+    pids_limit: 256
     depends_on:
       api: {condition: service_healthy}
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
+
+
   db:
     image: postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: prm
-      POSTGRES_PASSWORD: local-test-only
+      POSTGRES_PASSWORD: ${PRM_DB_PASSWORD:?defina PRM_DB_PASSWORD}
       POSTGRES_DB: prm_docker
     networks: [isolated]
     volumes: [postgres:/var/lib/postgresql]
+    shm_size: 256m
+    security_opt: [no-new-privileges:true]
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U prm -d prm_docker"]
       interval: 5s
@@ -75,40 +147,105 @@ services:
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
+
+
   api:
     <<: *app
+    mem_limit: ${PRM_API_MEM_LIMIT:-4g}
+    environment:
+      <<: [*environment, *store-credentials]
+      # Só o gateway pode informar o IP/protocolo do cliente (X-Forwarded-*); necessário para HTTPS e limite de login.
+      FORWARDED_ALLOW_IPS: ${PRM_GATEWAY_IP:-172.16.250.10}
+      # IA de fornecedores e Radar (a API só informa disponibilidade/limites do buscador).
+      PRM_SUPPLIER_AI_API_KEY: ${PRM_SUPPLIER_AI_API_KEY:-}
+      PRM_SUPPLIER_AI_MODEL: ${PRM_SUPPLIER_AI_MODEL:-}
+      PRM_SUPPLIER_AI_TIMEOUT_SECONDS: ${PRM_SUPPLIER_AI_TIMEOUT_SECONDS:-60}
+      PRM_SUPPLIER_AI_MAX_RETRIES: ${PRM_SUPPLIER_AI_MAX_RETRIES:-2}
+      PRM_SUPPLIER_AI_ALLOW_SHARED_KEY: ${PRM_SUPPLIER_AI_ALLOW_SHARED_KEY:-false}
+      PRM_SUPPLIER_AI_EFFORT: ${PRM_SUPPLIER_AI_EFFORT:-low}
+      PRM_RADAR_BRAVE_API_KEY: ${PRM_RADAR_BRAVE_API_KEY:-}
+      PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH: ${PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH:-8}
+      PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT: ${PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT:-20}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 15s
+
+
   worker-registration:
     <<: *app
-    profiles: [workers]
+    mem_limit: ${PRM_WORKER_MEM_LIMIT:-2g}
+    environment:
+      <<: [*environment, *store-credentials]
     command: [python, docker/worker.py, registration]
+
   worker-removal:
     <<: *app
-    profiles: [workers]
+    mem_limit: ${PRM_WORKER_MEM_LIMIT:-2g}
+    environment:
+      <<: [*environment, *store-credentials]
     command: [python, docker/worker.py, removal]
+
   worker-datasheets:
     <<: *app
-    profiles: [workers]
+    mem_limit: ${PRM_WORKER_MEM_LIMIT:-2g}
     command: [python, docker/worker.py, datasheets]
+
   worker-alerts:
     <<: *app
-    profiles: [workers]
+    mem_limit: 1g
     command: [python, docker/worker.py, alerts]
+
+
+  # Radar de Produtos: único contêiner que acessa sites públicos (rede própria, sem tráfego entre contêineres),
+  # login no banco com o papel de menor privilégio prm_radar (docker/radar-db-role.sql), sem credenciais de loja/IA.
+  worker-radar:
+    <<: *hardening
+    image: prm:${PRM_IMAGE_TAG:-geral}
+    command: [python, docker/worker.py, radar]
+    environment:
+      PRM_DATABASE_URL: postgresql+psycopg://prm_radar:${PRM_RADAR_DB_PASSWORD:?defina PRM_RADAR_DB_PASSWORD}@db:5432/prm_docker
+      PRM_ENVIRONMENT: production
+      PRM_DOCKER_WORKERS_ENABLED: "true"
+      PRM_RADAR_AI_ENABLED: "false"
+      PRM_RADAR_BRAVE_API_KEY: ${PRM_RADAR_BRAVE_API_KEY:-}
+      PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH: ${PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH:-8}
+      PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT: ${PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT:-20}
+      PRM_RADAR_EXCLUDED_DOMAINS: ${PRM_RADAR_EXCLUDED_DOMAINS:-}
+      PRM_RADAR_MAX_PRODUCTS: ${PRM_RADAR_MAX_PRODUCTS:-50}
+      TZ: America/Sao_Paulo
+    networks: [isolated, radar-egress]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes: ["radar-lock:/app/data/radar"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    depends_on:
+      db: {condition: service_healthy}
+
+
   migrate:
     <<: *app
     profiles: [tools]
     restart: "no"
     command: [python, docker/migrate.py]
 
+
 networks:
   ingress:
+    ipam:
+      config:
+        - subnet: ${PRM_INGRESS_SUBNET:-172.16.250.0/24}
   isolated:
     internal: true
+  radar-egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+
 
 volumes:
   postgres:
@@ -123,3 +260,6 @@ volumes:
   backups:
   tools:
   photos:
+  radar-lock:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,108 @@
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{# Web Scraping de Concorrentes: concorrentes = fontes do Radar; coleta = pesquisa do Radar (worker); tarefas = Planner.
+   data-cmp-* são contratos de competitors.js. #}
+<section class="cmp-shell" data-cmp-root>
+  <div class="cmp-hero">
+    <div><span class="cmp-kicker">Investigação direcionada</span>
+      <h2>Analise catálogos públicos de concorrentes brasileiros e escolha o que procurar no exterior</h2>
+      <p>Cadastre o site do concorrente e as páginas de catálogo, colete os produtos públicos com o mesmo extrator do Radar, compare com o nosso catálogo e envie os produtos escolhidos para alguém pesquisar fornecedores no Planner.</p></div>
+    <div class="cmp-hero-actions"><button type="button" class="button-primary" data-cmp-new hidden>+ Cadastrar concorrente</button>
+      <a class="button-secondary" href="/radar-produtos">Abrir Radar de Produtos</a></div>
+  </div>
+  <p class="cmp-notice" role="note">Somente páginas públicas: respeita robots.txt, intervalo entre páginas e pedidos de pausa (HTTP 429), com proteção contra endereços internos. Não usa buscador pago, não faz login nem contorna bloqueios. As fotos são exibidas a partir do site de origem; nada é baixado.</p>
+  <div class="cmp-message" data-cmp-message role="status" aria-live="polite" hidden></div>
+
+  <div class="cmp-layout">
+    <aside class="cmp-side" aria-label="Concorrentes">
+      <div class="cmp-side-head"><h3>Concorrentes</h3><span data-cmp-count>—</span></div>
+      <div class="cmp-competitors" data-cmp-competitors><div class="cmp-skeleton" aria-hidden="true"><span></span><span></span><span></span></div></div>
+    </aside>
+
+    <section class="cmp-main" aria-live="polite">
+      <div class="cmp-empty" data-cmp-placeholder>
+        <strong>Escolha um concorrente</strong><p>Os produtos coletados aparecem aqui, com fotos, códigos, especificações, fonte e a correspondência com o nosso catálogo.</p>
+      </div>
+      <div data-cmp-detail hidden>
+        <header class="cmp-detail-head">
+          <div><span class="cmp-kicker" data-cmp-detail-region></span><h3 data-cmp-detail-name></h3><a data-cmp-detail-site target="_blank" rel="noopener noreferrer"></a></div>
+          <div class="cmp-detail-actions"><button type="button" class="button-secondary" data-cmp-edit hidden>Editar</button><button type="button" class="button-primary" data-cmp-collect hidden>Coletar produtos agora</button></div>
+        </header>
+        <div class="cmp-collect-status" data-cmp-status></div>
+        <div class="cmp-toolbar">
+          <label>Buscar<input type="search" data-cmp-q placeholder="Produto, marca, modelo, código ou categoria" maxlength="120"></label>
+          <label>Coleta<select data-cmp-search><option value="">Todas as coletas</option></select></label>
+          <label class="cmp-check"><input type="checkbox" data-cmp-only-new> Somente não encontrados no nosso catálogo</label>
+          <button type="button" class="button-secondary" data-cmp-apply>Aplicar</button>
+          <button type="button" class="button-secondary" data-cmp-select-all title="Todos os produtos do filtro atual, em todas as páginas">Selecionar todos</button>
+          <button type="button" class="button-secondary" data-cmp-clear-top>Limpar seleção</button>
+          <a class="button-secondary" data-cmp-export href="/exportacoes">Exportar</a>
+        </div>
+        <div class="cmp-table-wrap"><table class="cmp-table">
+          <thead><tr><th scope="col"><input type="checkbox" data-cmp-select-page aria-label="Selecionar produtos desta página"></th><th scope="col">Foto</th><th scope="col">Produto</th><th scope="col">Marca · modelo · código</th><th scope="col">Categoria</th><th scope="col">Especificações</th><th scope="col">Fonte e coleta</th><th scope="col">Nosso catálogo</th><th scope="col">Andamento</th></tr></thead>
+          <tbody data-cmp-products></tbody>
+        </table></div>
+        <div class="cmp-pagination" data-cmp-pagination></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="cmp-selection" data-cmp-selection hidden role="region" aria-label="Produtos selecionados">
+    <span><strong data-cmp-selected>0</strong> produto(s) selecionado(s) <small data-cmp-groups></small></span>
+    <button type="button" class="button-link" data-cmp-clear>Limpar seleção</button>
+    <button type="button" class="button-primary" data-cmp-send>Criar card no Planner</button>
+  </div>
+  <div class="cmp-mix" data-cmp-mix hidden role="alertdialog" aria-live="assertive"></div>
+
+  <dialog class="prm-sheet is-wide" data-cmp-task-dialog aria-labelledby="cmp-task-title">
+    <form class="prm-sheet-frame" data-cmp-task-form novalidate>
+      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Planner</p><h2 id="cmp-task-title">Criar card no Planner</h2><p class="prm-sheet-sub" data-cmp-task-sub></p></div><button type="button" class="prm-sheet-close" data-cmp-close aria-label="Fechar">×</button></header>
+      <div class="prm-sheet-body">
+        <div class="cmp-form-grid">
+          <label class="cmp-wide">Título<input name="title" required maxlength="240"></label>
+          <label>Responsável<select name="assignee_user_id" required></select></label>
+          <label>Prazo<input type="date" name="due_date"></label>
+          <label>Prioridade<select name="priority"><option value="normal">Normal</option><option value="alta">Alta</option><option value="baixa">Baixa</option></select></label>
+          <label class="cmp-check cmp-wide"><input type="checkbox" name="no_deadline_accepted"> Criar sem prazo (escolha explícita)</label>
+          <label class="cmp-wide">Objetivo da tarefa<textarea name="objective" rows="2" maxlength="1000">Pesquisar fornecedores internacionais para os produtos selecionados.</textarea></label>
+          <label class="cmp-wide">Observações<textarea name="notes" rows="3" maxlength="4000" placeholder="Ex.: priorizar fabricantes com certificação; pedir preço FOB"></textarea></label>
+          <fieldset class="cmp-wide" data-cmp-mode><legend>Como criar</legend>
+            <label class="cmp-check"><input type="radio" name="mode" value="grouped" checked> Um card agrupado com todos os produtos</label>
+            <label class="cmp-check"><input type="radio" name="mode" value="per_product"> Um card por produto (o título vira prefixo)</label>
+          </fieldset>
+        </div>
+        <h3 class="cmp-subtitle">Produtos selecionados</h3>
+        <ul class="cmp-task-products" data-cmp-task-products></ul>
+        <div class="cmp-duplicates" data-cmp-duplicates hidden role="alert"></div>
+        <p class="prm-sheet-error" data-cmp-task-error role="alert"></p>
+        <div class="cmp-task-done" data-cmp-task-done hidden></div>
+      </div>
+      <footer class="prm-sheet-foot"><button type="button" class="button-secondary" data-cmp-close>Cancelar</button><button type="submit" class="button-primary" data-cmp-task-submit>Criar card no Planner</button></footer>
+    </form>
+  </dialog>
+
+  <dialog class="prm-sheet" data-cmp-source-dialog aria-labelledby="cmp-source-title">
+    <form class="prm-sheet-frame" data-cmp-source-form novalidate>
+      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Concorrente</p><h2 id="cmp-source-title">Cadastrar concorrente</h2><p class="prm-sheet-sub">Somente o site público. Nenhuma coleta começa ao salvar.</p></div><button type="button" class="prm-sheet-close" data-cmp-close aria-label="Fechar">×</button></header>
+      <div class="prm-sheet-body"><input type="hidden" name="id">
+        <label>Nome da empresa *<input name="name" required minlength="2" maxlength="200"></label>
+        <label>URL do site *<input name="base_url" required maxlength="1000" placeholder="https://www.concorrente.com.br"></label>
+        <label>Região<input name="region" maxlength="100" value="Brasil"></label>
+        <label>Categoria ou segmento de interesse<input name="segment" maxlength="200" placeholder="Ex.: sensores industriais"></label>
+        <label>URLs de catálogo (uma por linha, opcional)<textarea name="catalog_urls" rows="4" placeholder="https://www.concorrente.com.br/categoria/sensores"></textarea><small>As páginas de listagem são lidas e os links de produto delas são visitados (mesmo site, até o limite da coleta). Sem URLs, o PRM usa o sitemap público.</small></label>
+        <label>Intervalo entre páginas (segundos)<input name="rate_limit_seconds" type="number" min="1" max="60" value="3"></label>
+        <label>Observações<textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+        <label class="cmp-check"><input type="checkbox" name="active" checked> Ativo para coletas</label>
+        <p class="prm-sheet-error" data-cmp-source-error role="alert"></p>
+      </div>
+      <footer class="prm-sheet-foot"><button type="button" class="button-secondary" data-cmp-close>Cancelar</button><button type="submit" class="button-primary">Salvar concorrente</button></footer>
+    </form>
+  </dialog>
+
+  <dialog class="prm-sheet is-wide" data-cmp-product-dialog aria-labelledby="cmp-product-title">
+    <div class="prm-sheet-frame">
+      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Produto do concorrente</p><h2 id="cmp-product-title" data-cmp-product-title>Produto</h2><p class="prm-sheet-sub" data-cmp-product-sub></p></div><button type="button" class="prm-sheet-close" data-cmp-close aria-label="Fechar">×</button></header>
+      <div class="prm-sheet-body" data-cmp-product-body></div>
+      <footer class="prm-sheet-foot"><button type="button" class="button-secondary" data-cmp-close>Fechar</button><button type="button" class="button-primary" data-cmp-product-send>Enviar ao Planner</button></footer>
+    </div>
+  </dialog>
+</section>

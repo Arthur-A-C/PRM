@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+!.env.servidor.example
 *.env
 credenciais*.json
 credentials*.json
@@ -46,3 +47,6 @@ data/fotos/
 *.sql
 *.sqlite3
 *.sqlite3-*
+
+# Scripts SQL do Docker não têm segredos (senha vem do ambiente).
+!docker/*.sql

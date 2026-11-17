@@ -1,6 +1,8 @@
 <link rel="stylesheet" href="{{ url_for('static', path='/css/suppliers.css') }}?v=20261027-ux">
+<link rel="stylesheet" href="{{ url_for('static', path='/css/commercial.css') }}?v=20261110-3">
+<link rel="stylesheet" href="{{ url_for('static', path='/css/supplier-profile.css') }}?v=20261111-1">
 <section id="suppliers" class="prm-stack">
-  <div class="panel"><div class="prm-section-title"><div><h2>Relacionamento com fornecedores</h2><p>Ficha, contatos, documentos e próximos passos em um só lugar.</p></div><div class="prm-page-actions"><button id="supplier-new" type="button" class="button-primary">+ Novo fornecedor</button><button id="supplier-new-ai" type="button">✨ Novo fornecedor com IA</button></div></div>
+  <div class="panel"><div class="prm-section-title"><div><h2>Relacionamento com fornecedores</h2><p>Ficha, contatos, documentos e próximos passos em um só lugar.</p></div><div class="prm-page-actions"><button id="supplier-new" type="button" class="button-primary">+ Novo fornecedor</button><button id="supplier-new-ai" type="button">✨ Novo fornecedor com IA</button><button id="supplier-import" type="button">Importar fornecedores</button></div></div>
   <form id="supplier-filters" class="prm-form"></form><p id="supplier-message" role="status" aria-live="polite"></p></div>
   <div id="supplier-board" aria-label="Kanban de fornecedores"></div>
   <button id="supplier-backdrop" type="button" aria-label="Fechar detalhe do fornecedor" hidden></button>
@@ -14,5 +16,17 @@
     </form>
   </dialog>
 </section>
+  {# Importação por CSV em etapas: envio → prévia e mapeamento → validação e duplicidades → relatório. IDs/atributos são contratos de supplier-import.js. #}
+  <dialog id="supplier-import-dialog" class="prm-sheet is-wide imp-sheet" aria-labelledby="supplier-import-title">
+    <div class="prm-sheet-frame">
+      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Fornecedores</p><h2 id="supplier-import-title">Importar fornecedores</h2>
+        <ol class="imp-steps" aria-label="Etapas"><li data-import-step>Arquivo</li><li data-import-step>Prévia e colunas</li><li data-import-step>Validação</li><li data-import-step>Relatório</li></ol></div>
+        <button type="button" class="prm-sheet-close" data-import-close aria-label="Fechar">×</button></header>
+      <div class="prm-sheet-body" data-import-body aria-live="polite"></div>
+      <footer class="prm-sheet-foot" data-import-foot></footer>
+    </div>
+  </dialog>
 <script src="{{ url_for('static', path='/js/supplier-ai.js') }}?v=20261028-ux3" defer></script>
-<script src="{{ url_for('static', path='/js/suppliers.js') }}?v=20261028-ux3" defer></script>
+<script src="{{ url_for('static', path='/js/supplier-import.js') }}?v=20261111-2" defer></script>
+<script src="{{ url_for('static', path='/js/supplier-profile.js') }}?v=20261111-1" defer></script>
+<script src="{{ url_for('static', path='/js/suppliers.js') }}?v=20261111-1" defer></script>

@@ -11,6 +11,7 @@ WORKERS = {
     "removal": ("scripts/store_removal_worker.py", "store_publish"),
     "datasheets": ("scripts/datasheet_batch_worker.py", "datasheet_batches"),
     "alerts": ("scripts/meeting_worker.py", "meetings"),
+    "radar": ("scripts/product_radar_worker.py", "radar"),
 }
 
 

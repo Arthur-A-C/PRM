@@ -98,6 +98,8 @@ def prepare_files(folder: Path, sku: str, *, company=None, numbered=False):
     for item in ordered:
         description = re.sub(rf"^{re.escape(sku)}[\s_\-]*", "", Path(item["path"]).stem, flags=re.I).strip(" _-")
         label = labels[item["role"]] if item["role"] in labels and counts[item["role"]] == 1 else description or Path(item["path"]).stem
+        # O rótulo aparece na loja pública (plugin WCDA): só letras, números, espaço e . ( ) - _ ; nunca HTML.
+        label = re.sub(r"\s+", " ", re.sub(r"[^\w .()\-]+", " ", label)).strip()[:120] or "Documento"
         seen[label] = seen.get(label, 0) + 1
         downloads.append({**item, "label":label if seen[label] == 1 else f"{label} ({seen[label]})"})
     return {"main_image":classified["main_image"], "gallery":classified["gallery"], "downloads":downloads,

@@ -46,7 +46,7 @@
     <p id="api-registration-message" class="prm-status" role="status" aria-live="polite"></p>
     <details class="prm-help">
       <summary>Limites e formatos aceitos</summary>
-      <p class="prm-note" id="api-registration-limit">Limite: até 1 GB por arquivo (1 GB = 1024 MB) e até 2 GB por pacote (ZIP ou pasta). A loja pode aceitar menos: o Dry Run mostra o limite de upload informado por ela e bloqueia o arquivo que seria recusado. Imagens continuam sujeitas ao limite de pixels.</p>
+      <p class="prm-note" id="api-registration-limit">Limite: até 1 GB por arquivo (1 GB = 1024 MB) e até 2 GB por pacote (ZIP ou pasta). Limite de 50 imagens por produto. A loja pode aceitar menos: o Dry Run mostra o limite de upload informado por ela e bloqueia o arquivo que seria recusado. Imagens continuam sujeitas ao limite de pixels.</p>
       <p class="prm-note">{{ ui.icon('info') }}<span>Aceita o pacote validado da Digitalização (SKU.zip com manifesto), pastas por SKU e o ZIP da Geração em Lote (fontes apenas inventariadas). Imagens: principal atual preservada, a menos que Foto principal esteja marcada e o arquivo escolhido no Dry Run. Documentos: acrescentados ao <code>_wcda_arquivos</code> preservando os existentes e a ordem. Nada é criado se o SKU não existir. Gestores e desenvolvedores aprovam e confirmam o envio; o worker <code>scripts/store_registration_worker.py</code> prepara a prévia. O Playwright permanece disponível.</span></p>
     </details>
   </div>

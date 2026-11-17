@@ -12,6 +12,7 @@
     <p class="eyebrow">Acesso ao workspace</p>
     <h1 id="login-title">Acesse o painel</h1>
     <p class="muted">Use a conta individual criada pelo gestor.</p>
+    {% if notice %}<p class="alert" role="status">{{ notice }}</p>{% endif %}
     {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="/login" class="stack">
       <label for="email">E-mail</label>
@@ -20,6 +21,7 @@
       <input id="password" name="password" type="password" autocomplete="current-password" required>
       <button type="submit">Entrar</button>
     </form>
+    <p class="fine-print"><a href="/conta/senha">Trocar minha senha</a></p>
     <p class="fine-print">O acesso às integrações depende das configurações e permissões do ambiente.</p>
     <button class="theme-toggle login-theme-toggle" type="button" data-prm-theme-toggle aria-label="Alternar tema"><span data-prm-theme-label>Tema escuro</span></button>
   </section>

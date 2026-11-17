@@ -85,6 +85,7 @@ def test_restore_of_a_removal_journaled_with_the_legacy_hash(jobs, settings, mon
     removals, identifier, _ = dry(jobs, settings, shop, "gallery")
     assert execute(removals, identifier, jobs, settings, shop)["items"][0]["state"] == "done"
     monkeypatch.undo()
+    monkeypatch.setenv("PRM_REMOVAL_PRODUCTION_ALLOWED", "true")  # undo() também desfaz a trava ligada no conftest
     monkeypatch.setattr(removal, "VERIFY_DELAYS", (0, 0))
     monkeypatch.setattr(removal.production, "check_approval", lambda *args: True)
     from contextlib import nullcontext

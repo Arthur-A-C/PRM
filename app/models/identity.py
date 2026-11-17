@@ -82,3 +82,21 @@ class Company(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     organization: Mapped[Organization] = relationship(back_populates="companies")
+
+
+class LoginAttempt(UUIDPrimaryKeyMixin, Base):
+    """Registro de tentativas de login (auditoria e limite contra força bruta, compartilhado entre processos)."""
+
+    __tablename__ = "login_attempts"
+    __table_args__ = (
+        CheckConstraint("outcome IN ('success', 'failure', 'blocked')", name="outcome"),  # convenção: ck_login_attempts_outcome
+        Index("ix_login_attempts_email_time", "email", "attempted_at"),
+        Index("ix_login_attempts_ip_time", "ip", "attempted_at"),
+    )
+
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(200))
+    outcome: Mapped[str] = mapped_column(String(10), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

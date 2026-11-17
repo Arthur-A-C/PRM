@@ -88,9 +88,16 @@ function registrationSelectionCount(items, choices) {
   const headers=(json=false)=>({"X-CSRF-Token":document.querySelector('input[name="csrf_token"]')?.value||"",...(json?{"Content-Type":"application/json"}:{})});
   const actions={upload:"Enviar",add:"Incluir no WCDA",already_linked:"Ignorar: já vinculado (mesmo hash)",conflict:"Conflito: reconciliar",duplicate_in_package:"Ignorar: duplicado no pacote",
     promote:"Promover a principal (já vinculada, sem novo upload)",already_main:"Já é a principal"};
+  async function responseData(response) {
+    const raw=await response.text();if(!raw)return{};
+    try{return JSON.parse(raw);}catch(_error){
+      if(response.status>=500)return{detail:`Falha interna no cadastro via API (HTTP ${response.status}). Nenhum novo envio deve ser iniciado até revisar o estado do lote.`};
+      return{detail:`O servidor retornou uma resposta inválida (HTTP ${response.status}).`};
+    }
+  }
   async function request(url,options={}) {
     const r=await fetch(url,{cache:"no-store",credentials:"same-origin",...options});
-    const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(registrationErrorMessage(data.detail,r.status));return data;
+    const data=await responseData(r);if(!r.ok)throw Error(registrationErrorMessage(data.detail,r.status));return data;
   }
   function el(tag,text,className){const node=document.createElement(tag);if(text!=null)node.textContent=text;if(className)node.className=className;return node;}
   function table(head,rows){

@@ -45,12 +45,50 @@ def contacts_of(db,supplier):
 def aware(moment):
     return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
 
-def rate_limit(db,user,settings):
-    recent=db.scalars(select(SupplierAIRun.created_at).where(SupplierAIRun.actor_id==user.id,SupplierAIRun.organization_id==user.organization_id)
-                      .order_by(SupplierAIRun.created_at.desc()).limit(settings.supplier_ai_max_runs_per_hour)).all()
+# Teto por organização (soma de todas as pessoas) por hora; um campo supplier_ai_max_runs_per_org_hour em Settings, se existir, prevalece.
+ORG_MAX_RUNS_PER_HOUR=120
+PENDING='pending'
+
+def within_hour(db,limit,*where):
+    """True quando já há `limit` tentativas (qualquer status, inclusive falhas e em andamento) na última hora."""
+    recent=db.scalars(select(SupplierAIRun.created_at).where(*where).order_by(SupplierAIRun.created_at.desc()).limit(limit)).all()
     now=datetime.now(timezone.utc)
-    if len(recent)>=settings.supplier_ai_max_runs_per_hour and all((now-aware(t)).total_seconds()<3600 for t in recent):
+    return len(recent)>=limit and all((now-aware(t)).total_seconds()<3600 for t in recent)
+
+def stale_after(settings):
+    """Duração máxima de uma análise (coleta + IA com retentativas); reserva mais velha que isso é de processo interrompido."""
+    return settings.supplier_ai_crawl_seconds+settings.supplier_ai_timeout_seconds*(settings.supplier_ai_max_retries+1)+60
+
+def rate_limit(db,user,settings):
+    """Cada tentativa conta (sucesso, cache, falha de coleta/leitura/IA): a reserva é gravada antes de qualquer rede."""
+    if within_hour(db,settings.supplier_ai_max_runs_per_hour,SupplierAIRun.actor_id==user.id,SupplierAIRun.organization_id==user.organization_id):
         raise HTTPException(429,'Limite de análises com IA por hora atingido. Tente novamente mais tarde.')
+    org_limit=getattr(settings,'supplier_ai_max_runs_per_org_hour',None) or ORG_MAX_RUNS_PER_HOUR
+    if within_hour(db,org_limit,SupplierAIRun.organization_id==user.organization_id):
+        raise HTTPException(429,'Limite de análises com IA da organização por hora atingido. Tente novamente mais tarde.')
+    running=db.scalars(select(SupplierAIRun.created_at).where(SupplierAIRun.actor_id==user.id,SupplierAIRun.organization_id==user.organization_id,
+                                                             SupplierAIRun.status==PENDING)).all()
+    now=datetime.now(timezone.utc)
+    if any((now-aware(t)).total_seconds()<stale_after(settings) for t in running):
+        raise HTTPException(429,'Já existe uma análise com IA em andamento. Aguarde a conclusão para iniciar outra.')
+
+def reserve(db,user,settings,*,organization_id,supplier_id,source,extra=None):
+    """Registra a tentativa ANTES da rede/IA (status pending), sob trava da organização no PostgreSQL:
+    pedidos simultâneos não passam juntos pelo limite e no máximo uma análise por pessoa roda por vez."""
+    if db.get_bind().dialect.name=='postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'),{'key':'suppliers:ai:'+str(organization_id)})
+    rate_limit(db,user,settings)
+    run=SupplierAIRun(organization_id=organization_id,supplier_id=supplier_id,actor_id=user.id,source_type=source['type'],source_hash='',
+                      model=settings.supplier_ai_model.strip(),status=PENDING,data={'source':dict(source),'prompt_version':ai.PROMPT_VERSION,**(extra or {})})
+    db.add(run);db.commit()  # libera a trava; a reserva já conta para os próximos pedidos
+    return run.id
+
+def release(db,run_id,error):
+    """Falha antes da conclusão: a reserva vira 'failed' (continua contando no limite); nada do fornecedor é alterado."""
+    db.rollback()
+    run=db.get(SupplierAIRun,run_id)
+    if run is not None and run.status==PENDING:
+        run.status='failed';run.data={**(run.data or {}),'error':error};db.commit()
 
 def cached(db,organization_id,supplier_id,actor,digest,model,settings):
     """Same supplier (or, before it exists, same person) + same collected content + same model."""
@@ -93,6 +131,17 @@ def run_analysis(db,user,settings,*,organization_id,supplier_id,snap,source,doc=
     Works with supplier_id=None (new supplier): nothing here writes to suppliers."""
     org=organization_id
     db.commit()  # ends the read transaction: no row lock/transaction held during network and AI calls
+    run_id=reserve(db,user,settings,organization_id=org,supplier_id=supplier_id,source=source,extra=extra)
+    try:
+        return analysis_core(db,user,settings,run_id,organization_id=org,supplier_id=supplier_id,snap=snap,source=source,doc=doc,path=path,
+                             suffix=suffix,website=website,site=site,extra=extra)
+    except BaseException as exc:
+        release(db,run_id,exc.detail if isinstance(exc,HTTPException) and isinstance(exc.detail,str) else type(exc).__name__)
+        raise
+
+def analysis_core(db,user,settings,run_id,*,organization_id,supplier_id,snap,source,doc,path,suffix,website,site,extra):
+    """Coleta → achados determinísticos → modelo (ou cache) → sugestões; grava o resultado na reserva run_id."""
+    org=organization_id
     sources,images,warnings,pages,site_pages=[],[],[],[],[]
     try:
         if doc is not None:
@@ -113,7 +162,6 @@ def run_analysis(db,user,settings,*,organization_id,supplier_id,snap,source,doc=
     if dropped:warnings.append(f'{dropped} página(s)/trecho(s) não enviados à IA por limite de tamanho.')
     if not sources and not images:raise HTTPException(422,'Nenhum conteúdo legível encontrado na fonte. Nenhum dado foi alterado.')
     model=settings.supplier_ai_model.strip();digest=ai.source_hash(model,sources,images)
-    base=dict(organization_id=org,supplier_id=supplier_id,actor_id=user.id,source_type=source['type'],source_hash=digest,model=model)
     reuse=cached(db,org,supplier_id,user,digest,model,settings)
     collector=ai.Collector(sources,images);ai.deterministic(collector,site_pages,sources)
     if reuse:
@@ -122,13 +170,18 @@ def run_analysis(db,user,settings,*,organization_id,supplier_id,snap,source,doc=
         try:
             extraction,usage=ai.call_model(settings,sources,images,hints_of(site_pages),client=ai.make_client(settings))
         except (ai.AIFailure,ai.NotConfigured) as exc:
-            db.add(SupplierAIRun(**base,status='failed',data={'source':source,'error':str(exc),'diagnostic':getattr(exc,'diagnostic',None),'prompt_version':ai.PROMPT_VERSION,'pages':pages,**(extra or {})}));db.commit()
+            failed=db.get(SupplierAIRun,run_id)
+            failed.source_hash=digest;failed.model=model;failed.status='failed'
+            failed.data={'source':source,'error':str(exc),'diagnostic':getattr(exc,'diagnostic',None),'prompt_version':ai.PROMPT_VERSION,'pages':pages,**(extra or {})}
+            db.commit()
             raise HTTPException(502,f'{FAILED} {exc}') from None
     ai.normalize(extraction,collector)
-    run=SupplierAIRun(**base,status='ok',data={'source':source,'snapshot':snap,'extraction':extraction,'result':ai.extraction_result(collector),
+    run=db.get(SupplierAIRun,run_id)  # a própria reserva vira o resultado (uma linha por tentativa)
+    run.source_hash=digest;run.model=model;run.status='ok'
+    run.data={'source':source,'snapshot':snap,'extraction':extraction,'result':ai.extraction_result(collector),
         'warnings':warnings,'pages':pages,'usage':usage,'cached_from':str(reuse.id) if reuse else None,'prompt_version':ai.PROMPT_VERSION,
-        'sent':{'sources':len(sources),'images':len(images),'chars':sum(len(x['text']) for x in sources)},**(extra or {})})
-    db.add(run);db.commit();db.refresh(run)
+        'sent':{'sources':len(sources),'images':len(images),'chars':sum(len(x['text']) for x in sources)},**(extra or {})}
+    db.commit();db.refresh(run)
     return run
 
 @router.get('/{identifier}/ai/status')
@@ -199,6 +252,8 @@ def apply(identifier:uuid.UUID,body:ApplyInput,db:DbSession,auth:CurrentAuth):
         contact_rows=[routes.ContactInput(**c).model_dump() for c in new_contacts]
     except ValidationError:
         raise HTTPException(422,'Um dos valores selecionados não cabe no formato da ficha. Nada foi aplicado.') from None
+    from app.services.supplier_profile import sync_country_text
+    sync_country_text(data,s.data or {})   # país em texto mudou: código ISO da ficha comercial acompanha
     s.data=data
     for row in contact_rows:db.add(SupplierContact(supplier_id=s.id,organization_id=s.organization_id,actor_id=auth.user.id,data=row))
     parts=[f'Fonte: {label}.',f'{len(applied)} campo(s) aplicado(s).']
@@ -246,9 +301,9 @@ def new_preview(db,user,run):
     preview=ai.preview(run)
     values={k:suggested(preview,k) for k in ('legal_name','trade_name','cnpj','company_registration','website')}
     values['name']=values['trade_name'] or values['legal_name'];values['website']=values['website'] or run.data['source'].get('url','')
-    preview.update(mode='new',all_fields=[{'key':k,'label':l,'group':g,'kind':kind} for k,(l,g,kind) in ai.FIELDS.items()],duplicates=service.find_duplicates(db,user.organization_id,values),
+    preview.update(mode='new',all_fields=[{'key':k,'label':l,'group':g,'kind':kind} for k,(l,g,kind) in ai.FIELDS.items()],duplicates=service.find_duplicates(db,user.organization_id,values,viewer=user),
                    document={k:run.data['pending_document'][k] for k in ('original_name','size')} if run.data.get('pending_document') else None,
-                   defaults={'name':values['name'],'stage':next(iter(service.STAGES)),'score':'morno','responsible_user_id':str(user.id),
+                   defaults={'name':values['name'],'stage':service.ANALYSIS_STAGE,'score':'morno','responsible_user_id':str(user.id),
                              'website':values['website']})
     return preview
 
@@ -368,7 +423,7 @@ def create_new(body:CreateInput,db:DbSession,auth:CurrentAuth,settings:AppSettin
         if not any(social[sid]['url'].rstrip('/') in l for l in lines):lines.append(f"{social[sid]['network']}: {social[sid]['url']}")
     if lines:data['social_links']='\n'.join(lines)
     try:
-        payload=routes.SupplierInput(name=body.name.strip(),responsible_user_id=body.responsible_user_id,stage=body.stage or next(iter(service.STAGES)),
+        payload=routes.SupplierInput(name=body.name.strip(),responsible_user_id=body.responsible_user_id,stage=body.stage or service.ANALYSIS_STAGE,
                                      score=body.score or 'morno',**data)
         rows=[routes.ContactInput(**c).model_dump() for c in contacts]
     except ValidationError:
@@ -376,7 +431,7 @@ def create_new(body:CreateInput,db:DbSession,auth:CurrentAuth,settings:AppSettin
     owner=routes.validate_supplier(db,user,payload)  # stage, score and responsible policy of the module
     lock_creation(db,user.organization_id)  # serializes concurrent creations; duplicates rechecked inside the lock
     # The analyzed site identifies the company even if the Site field was left empty.
-    duplicates=service.find_duplicates(db,user.organization_id,{**data,'name':payload.name,'website':data.get('website') or run.data['source'].get('url','')})
+    duplicates=service.find_duplicates(db,user.organization_id,{**data,'name':payload.name,'website':data.get('website') or run.data['source'].get('url','')},viewer=user)
     strong=any(d['strong'] for d in duplicates)
     if strong or (duplicates and not body.allow_name_duplicate):
         analyzed=aware(run.created_at)
@@ -390,8 +445,9 @@ def create_new(body:CreateInput,db:DbSession,auth:CurrentAuth,settings:AppSettin
     if pending is not None and not pending.is_file():raise HTTPException(409,'A ficha enviada não está mais disponível. Faça uma nova análise.')
     moved=None
     try:
-        s=Supplier(organization_id=user.organization_id,responsible_user_id=owner,name=payload.name,stage=payload.stage,score=payload.score,
+        s=Supplier(organization_id=user.organization_id,responsible_user_id=owner,name=payload.name,stage=service.initial_stage(user,payload.stage),score=payload.score,
                    data=payload.model_dump(mode='json',exclude={'name','stage','score','responsible_user_id'}))
+        if s.stage==service.ANALYSIS_STAGE:service.mark_analysis_start(s,user)  # novo fornecedor entra na avaliação
         db.add(s);db.flush()
         for index,row in enumerate(rows):
             db.add(SupplierContact(supplier_id=s.id,organization_id=s.organization_id,actor_id=user.id,data={**row,'is_primary':index==0}))

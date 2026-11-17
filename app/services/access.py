@@ -6,7 +6,8 @@ from fastapi import HTTPException
 ROLES = ("desenvolvedor", "gestor", "vendedor")
 MANAGERS = frozenset({"desenvolvedor", "gestor"})
 SELLER_PAGES = frozenset({"/catalogos", "/comparacao-atual", "/comparacao-direta",
-                         "/cards", "/reunioes", "/planner", "/alertas", "/fornecedores"})
+                         "/cards", "/reunioes", "/planner", "/alertas", "/fornecedores", "/radar-produtos",
+                         "/comparador/catalogos", "/concorrentes", "/exportacoes"})
 
 
 def require_management(user):
@@ -21,7 +22,7 @@ def api_allowed(role, path):
         return False
     return bool(re.fullmatch(
         r"/api/v1/(?:auth/(?:me|logout)|filters/options|products(?:/[\w-]+)?|"
-        r"comparisons(?:/[\w-]+)?|planner(?:/.*)?|fornecedores(?:/.*)?)", path.rstrip("/")))
+        r"comparisons(?:/[\w-]+)?|planner(?:/.*)?|fornecedores(?:/.*)?|radar(?:/.*)?|comparador-catalogos(?:/.*)?|comercial(?:/.*)?|exportacoes(?:/.*)?)", path.rstrip("/")))
 
 
 def visible_navigation(role, items):

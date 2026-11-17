@@ -7,19 +7,22 @@ from sqlalchemy.orm import Session
 
 from app.db import get_engine
 from app.models import Organization, User
-from app.services.security import hash_password, normalize_email
+from app.config import get_settings
+from app.services.security import hash_password, normalize_email, validate_new_password
 
 
 def main() -> None:
     name = input("Nome do colega: ").strip()
     email = normalize_email(input("E-mail individual: "))
-    password = getpass("Senha individual (mínimo 6 caracteres): ")
+    minimum = get_settings().password_min_length
+    password = getpass(f"Senha individual (mínimo {minimum} caracteres): ")
     confirmation = getpass("Repita a senha: ")
     if not name or not email or "@" not in email:
         raise SystemExit("Nome e e-mail individual válido são obrigatórios.")
     if password != confirmation:
         raise SystemExit("As senhas não coincidem.")
     try:
+        validate_new_password(password, minimum)
         password_hash = hash_password(password)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc

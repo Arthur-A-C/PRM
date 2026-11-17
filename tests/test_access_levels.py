@@ -48,6 +48,9 @@ def test_account_creation_organization_hash_and_no_secret_response(accounts, cre
     assert client.get(url).status_code==200
     response=client.post(url,data={'name':'New user','email':' NEW@EXAMPLE.TEST ',
         'password':'safe-test-password','csrf_token':'csrf-test','organization_id':str(uuid.uuid4()),'role':'invented'},follow_redirects=False)
+    if role=='desenvolvedor' and creator!='desenvolvedor':  # só desenvolvedor cria desenvolvedor
+        assert response.status_code==403 and db.scalar(select(User).where(User.email=='new@example.test')) is None
+        return
     assert response.status_code==303
     new=db.scalar(select(User).where(User.email=='new@example.test'))
     assert new.role==role and new.organization_id==auth.user.organization_id
@@ -62,7 +65,9 @@ def test_invalid_duplicate_csrf(accounts):
     fields['csrf_token']='csrf-test';fields['password']='short'
     response=client.post(url,data=fields)
     assert response.status_code==422 and 'short' not in response.text
-    fields['password']='123456'
+    fields['password']='123456'  # aceito antes; agora abaixo do mínimo de 12 caracteres
+    assert client.post(url,data=fields).status_code==422
+    fields['password']='senha-longa-de-teste'
     assert client.post(url,data=fields,follow_redirects=False).status_code==303
     assert client.post(url,data=fields).status_code==409
     assert client.post('/contas/criar/root',data=fields).status_code==422
@@ -92,15 +97,11 @@ def test_navigation_and_seller_redirect(accounts):
     client,db,auth=accounts;auth.user.role='vendedor'
     response=client.get('/',follow_redirects=False)
     assert response.status_code==303 and response.headers['location']=='/catalogos'
-    # Cards e Reuniões saíram da navegação; os links antigos abrem o Planner.
-    redirect=client.get('/cards?activity=abc',follow_redirects=False)
-    assert redirect.status_code==303 and redirect.headers['location']=='/planner?activity=abc'
-    assert client.get('/reunioes',follow_redirects=False).headers['location']=='/planner?view=reunioes'
     response=client.get('/cards')
     assert response.status_code==200
-    for href in ('href="/digitalizacao"','href="/importacoes"','href="/gestao"','href="/integracoes-woocommerce"','href="/reunioes"','href="/cards"'):
+    for href in ('href="/digitalizacao"','href="/importacoes"','href="/gestao"','href="/integracoes-woocommerce"'):
         assert href not in response.text
-    assert 'href="/planner"' in response.text and 'href="/catalogos"' in response.text and 'data-planner-hub' in response.text
+    assert 'href="/reunioes"' in response.text and 'href="/catalogos"' in response.text
     assert client.get('/catalogos?internal=1').status_code==403
 
 

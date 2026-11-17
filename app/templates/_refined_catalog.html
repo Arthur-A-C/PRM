@@ -3,7 +3,7 @@
 {% include "_catalog_import.html" %}
 {% if refined_catalog.group %}<section class="notice"><strong>{{ {'shared':'Famílias presentes nas nossas empresas','not_found':'Famílias não encontradas na base própria','review':'Classificação precisa de conferência'}.get(refined_catalog.group,'Produtos atuais') }}</strong><span>Este filtro segue os grupos do gráfico. “Não encontrado” não é conclusão de ausência de equivalência técnica. Para candidatos com conflitos já classificados, consulte também os alertas de cada produto.</span></section>{% endif %}
 {% if catalog_reference %}<section class="panel"><h2>Produto de referência</h2><p>{{ catalog_reference.title_display }} · {{ catalog_reference.source_id }} · {{ catalog_reference.sku or catalog_reference.record_key }}</p><p>Selecione de um a sete outros produtos para compará-los com esta referência. Os produtos da mesma família são apenas candidatos para conferência.</p><a href="/catalogos?source=own&reference={{ catalog_reference.item_id }}&run_id={{ refined_catalog.manifest.run_id }}">Pesquisar em todo o portfólio próprio</a></section>{% endif %}
-<form class="filters panel" method="get" action="/catalogos">
+<form class="filters panel cat-filters" method="get" action="/catalogos">
   {% if catalog_reference %}<input type="hidden" name="reference" value="{{ catalog_reference.item_id }}"><input type="hidden" name="run_id" value="{{ refined_catalog.manifest.run_id }}">{% endif %}
   <label>Pesquisar título<input type="search" name="q" maxlength="200" value="{{ refined_catalog.search }}" placeholder="Modelo ou descrição no título"></label>
   <label>Origem<select name="source_group"><option value="">Todos</option><option value="internal" {% if refined_catalog.source_group == 'internal' %}selected{% endif %}>Nossa base</option><option value="competitor" {% if refined_catalog.source_group == 'competitor' %}selected{% endif %}>Concorrência</option></select></label>
@@ -11,26 +11,33 @@
   <label>Grupo da análise<select name="group"><option value="">Todos os registros</option>{% for code,label in [('shared','Família presente nas nossas empresas'),('not_found','Família não encontrada na base própria'),('review','Precisa de conferência: classificação'),('quality_review','Conferência: todos os alertas de qualidade')] %}<option value="{{ code }}" {% if refined_catalog.group == code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
   <label>Família proposta<select name="family"><option value="">Todas</option>{% for id,f in refined_catalog.manifest.families|dictsort %}<option value="{{ id }}" {% if refined_catalog.family == id %}selected{% endif %}>{{ f.label }}</option>{% endfor %}</select></label>
   {% if user.role in ['gestor', 'desenvolvedor'] %}<label>Visão<select name="internal"><option value="0">Publicados e visíveis</option><option value="1" {% if refined_catalog.internal %}selected{% endif %}>Todos, inclusive internos</option></select></label>{% endif %}
-  <button type="submit">Filtrar</button><a href="/catalogos?view=legacy">Histórico e comparação direta legada</a>
+  <div class="cat-filter-actions"><button type="submit">Filtrar</button><a href="/catalogos?view=legacy">Histórico e comparação direta legada</a></div>
 </form>
-<section class="panel">
-  <p>{{ "{:,}".format(refined_catalog.total).replace(',', '.') }} registros no filtro · 100 por página · página {{ refined_catalog.page }} de {{ refined_catalog.pages }}.</p>
+{# Lista de ofertas: paginada no servidor (100 por página; nunca milhares de linhas no navegador). Linha compacta:
+   seleção · produto (título, SKU e família) · empresa · características · preços · ação de comparação. #}
+<section class="panel cat-results">
   <form method="get" action="/comparacao-atual">
   <input type="hidden" name="run_id" value="{{ refined_catalog.manifest.run_id }}">
   {% if catalog_reference %}<input type="hidden" name="item" value="{{ catalog_reference.item_id }}">{% endif %}
-  <p>Selecione de 2 a 8 produtos{% if catalog_reference %}, incluindo a referência acima{% endif %}. <button type="submit">Comparar produtos selecionados</button></p>
-  <div class="table-scroll"><table class="technical-matrix"><thead><tr><th>Empresa / identificação</th><th>Produto e família proposta</th><th>Características e qualidade</th><th>Preços observados</th></tr></thead><tbody>
+  <header class="cat-results-head">
+    <p class="cat-results-count"><strong>{{ "{:,}".format(refined_catalog.total).replace(',', '.') }} registros no filtro</strong> · 100 por página · página {{ refined_catalog.page }} de {{ refined_catalog.pages }}.</p>
+    <p class="cat-results-compare">Selecione de 2 a 8 produtos{% if catalog_reference %}, incluindo a referência acima{% endif %}. <button type="submit">Comparar produtos selecionados</button></p>
+  </header>
+  <div class="table-scroll"><table class="technical-matrix cat-table"><thead><tr><th class="cat-col-check"><span class="sr-only">Seleção</span></th><th>Produto e família proposta</th><th>Empresa / identificação</th><th>Características e qualidade</th><th>Preços observados</th><th class="cat-col-action"><span class="sr-only">Comparar</span></th></tr></thead><tbody>
     {% for item in refined_catalog['items'] %}
-    <tr><th scope="row">{% if not catalog_reference or catalog_reference.item_id != item.item_id %}<label><input type="checkbox" name="item" value="{{ item.item_id }}"> Selecionar {{ item.sku or item.record_key }}</label><br>{% endif %}{{ analysis_sources[item.source_id].name if item.source_id in analysis_sources else item.source_id }}<br><span class="company-focus-badge">{{ 'Nossa base' if item.source_group == 'internal' else 'Concorrência' }}</span><br><small>ID: {{ item.record_key }}{% if item.sku %}<br>SKU: {{ item.sku }}{% endif %}</small></th>
-      <td>{{ item.title_display }}<br><small>{{ item.classification.family_label }} · {{ item.brand_claimed or 'Marca não informada' }}</small><br><a href="/catalogos?source_group={{ 'competitor' if item.source_group == 'internal' else 'internal' }}{% if item.classification.family_id != 'unknown' %}&family={{ item.classification.family_id }}{% endif %}&reference={{ item.item_id }}&run_id={{ refined_catalog.manifest.run_id }}">{{ 'Escolher concorrentes para comparar' if item.source_group == 'internal' else 'Escolher produtos próprios para comparar' }}</a></td>
+    <tr><td class="cat-col-check">{% if not catalog_reference or catalog_reference.item_id != item.item_id %}<label><input type="checkbox" name="item" value="{{ item.item_id }}"><span class="sr-only"> Selecionar {{ item.sku or item.record_key }}</span></label>{% endif %}</td>
+      <th scope="row"><span class="cat-title">{{ item.title_display }}</span><small>{{ item.classification.family_label }} · {{ item.brand_claimed or 'Marca não informada' }}</small></th>
+      <td><span class="cat-source">{{ analysis_sources[item.source_id].name if item.source_id in analysis_sources else item.source_id }}<span class="company-focus-badge{% if item.source_group != 'internal' %} is-competitor{% endif %}">{{ 'Nossa base' if item.source_group == 'internal' else 'Concorrência' }}</span></span><small>ID: {{ item.record_key }}{% if item.sku %} · SKU: {{ item.sku }}{% endif %}</small></td>
       <td><details><summary>{{ item.attribute_count }} atributos{% if user.role in ['gestor', 'desenvolvedor'] %} · {{ item.quality_issues|length }} alertas{% endif %}</summary>
         <dl>{% for a in item.attribute_observations %}<dt>{{ a.canonical_label|default(a.raw_name) }}{% if a.canonical_label and a.canonical_label != a.raw_name %} <small>Origem: {{ a.raw_name }}</small>{% endif %}</dt><dd>{{ a.raw_value }}{% if a.mapped and a.knowledge_state == 'known' and a.normalized_value != a.raw_value %} <small>Padronizado: {{ a.normalized_value }}{% if a.unit %} {{ a.unit }}{% endif %}</small>{% endif %} <small>({{ {'known':'observado','unknown':'desconhecido','conflicting':'conflito','unparseable':'não interpretado'}.get(a.knowledge_state,a.knowledge_state) }})</small></dd>{% endfor %}</dl>
         {% if user.role in ['gestor', 'desenvolvedor'] and item.quality_issues %}<p>Pendências: {{ item.quality_issues|join(', ') }}</p>{% endif %}
       </details></td>
-      <td>{% for p in item.commercial.prices %}{% if p.amount and (p.visibility != 'internal_only' or user.role in ['gestor', 'desenvolvedor']) %}<div>{{ p.kind }}: R$ {{ p.amount }}{% if p.visibility == 'internal_only' %} <small>uso interno</small>{% endif %}</div>{% endif %}{% endfor %}<small>Condições e comparabilidade não confirmadas. Zero não é gratuito.</small></td>
+      <td class="cat-prices">{% for p in item.commercial.prices %}{% if p.amount and (p.visibility != 'internal_only' or user.role in ['gestor', 'desenvolvedor']) %}<div><span>{{ p.kind }}</span> R$ {{ p.amount }}{% if p.visibility == 'internal_only' %} <small>uso interno</small>{% endif %}</div>{% endif %}{% endfor %}</td>
+      <td class="cat-col-action"><a href="/catalogos?source_group={{ 'competitor' if item.source_group == 'internal' else 'internal' }}{% if item.classification.family_id != 'unknown' %}&family={{ item.classification.family_id }}{% endif %}&reference={{ item.item_id }}&run_id={{ refined_catalog.manifest.run_id }}">{{ 'Escolher concorrentes para comparar' if item.source_group == 'internal' else 'Escolher produtos próprios para comparar' }}</a></td>
     </tr>
-    {% else %}<tr><td colspan="4">Nenhum registro encontrado na base analisada com esses filtros.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="6" class="cat-empty">Nenhum registro encontrado na base analisada com esses filtros.</td></tr>{% endfor %}
   </tbody></table></div>
+  <p class="cat-note">Preços observados: condições e comparabilidade não confirmadas. Zero não é gratuito.</p>
   </form>
   <nav class="gap-pagination" aria-label="Páginas da nova base">{% if refined_catalog.page > 1 %}<a href="/catalogos?{{ refined_pagination }}&page={{ refined_catalog.page - 1 }}">← Anterior</a>{% endif %}<span>Página {{ refined_catalog.page }} de {{ refined_catalog.pages }}</span>{% if refined_catalog.page < refined_catalog.pages %}<a href="/catalogos?{{ refined_pagination }}&page={{ refined_catalog.page + 1 }}">Próxima →</a>{% endif %}</nav>
 </section>

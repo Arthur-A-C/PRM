@@ -1,6 +1,6 @@
 {% set analysis_sources = analysis_sources if analysis_sources is defined else refined_analysis.source_registry or {'portwell': {'name': 'Portwell', 'kind': 'own'}, 'choice': {'name': 'Choice', 'kind': 'own'}, 'eco': {'name': 'ECO', 'kind': 'competitor'}, 'dimensional': {'name': 'Dimensional', 'kind': 'competitor'}} %}
 <section class="panel comparable-report" aria-labelledby="refined-heading">
-  <div class="panel-heading"><p class="eyebrow">Nova base de referência · {{ refined_analysis.created_at[:10] }}</p><h2 id="refined-heading">{{ analysis_sources.values()|selectattr('kind', 'equalto', 'own')|map(attribute='name')|join(' e ') }} — catálogos refinados</h2></div>
+  <div class="panel-heading"><h2 id="refined-heading">{{ analysis_sources.values()|selectattr('kind', 'equalto', 'own')|map(attribute='name')|join(' e ') }} — catálogos refinados</h2><p class="ra-date">Nova base de referência · {{ refined_analysis.created_at[:10] }}</p></div>
   <p>Fotografia analítica publicada após ingestão em staging. Originais e histórico preservados. Os exports próprios são <strong>parciais</strong>: ausência significa “não encontrado na base analisada”, não ausência no portfólio da empresa.</p>
   <div class="overlap-metrics">
     {% for code, source in analysis_sources.items() %}{% set label = source.name %}
@@ -17,9 +17,6 @@
       {% endfor %}
     </tbody></table></div>
     <p>“Com atributos” indica extração, não suficiência técnica. Atributos padronizados indicam correspondência de campo, inclusive com conflitos, não equivalência ou aprovação do produto. Campos sem parser ficam preservados e listados para mapeamento. Preços zero não são gratuitos; condições comerciais e data de coleta não foram confirmadas. Estoque Dimensional não é quantidade confiável.</p>
-    {% if user.role in ['gestor', 'desenvolvedor'] %}
-    {% for input in refined_analysis.inputs %}<p class="analysis-note">{{ input.source_id }} · {{ input.file }}<br>SHA-256: {{ input.sha256 }}</p>{% endfor %}
-    {% endif %}
   </details>
   <details {% if title == 'Comparador' %}open{% endif %}>
     <summary>Distribuição por família proposta — não é equivalência</summary>
@@ -30,5 +27,12 @@
     </tbody></table></div>
     <p class="gap-caveat">Distribuição de registros, não demanda ou oportunidade comercial validada. Uma família compartilhada não comprova cobertura. Próximas etapas: perfis técnicos, recuperação de candidatos, revisão e cobertura estrita/ampliada.</p>
   </details>
-  <p class="analysis-note">Execução: {{ refined_analysis.run_id }} · {{ refined_analysis.rule_version }} · {{ refined_analysis.elapsed_seconds }} s. Datas exibidas são de importação, não de atualização das fontes.</p>
+  {# Informações técnicas (arquivos de origem, SHA-256 e execução) ficam recolhidas: acessíveis sem poluir a leitura. #}
+  <details class="ra-tech">
+    <summary>Informações técnicas</summary>
+    {% if user.role in ['gestor', 'desenvolvedor'] %}
+    <dl class="ra-inputs">{% for input in refined_analysis.inputs %}<div><dt>{{ input.source_id }} · {{ input.file }}</dt><dd>SHA-256: <code>{{ input.sha256 }}</code></dd></div>{% endfor %}</dl>
+    {% endif %}
+    <p class="analysis-note">Execução: {{ refined_analysis.run_id }} · {{ refined_analysis.rule_version }} · {{ refined_analysis.elapsed_seconds }} s. Datas exibidas são de importação, não de atualização das fontes.</p>
+  </details>
 </section>

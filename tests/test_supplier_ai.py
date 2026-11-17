@@ -259,7 +259,8 @@ def test_concurrent_edit_blocks_apply(setup):
     s = setup; item = create(s)
     p = site(s, item).json()
     full = s.client.get(url(item)).json()
-    r = s.client.put(url(item), headers=H, json={**full['data'], 'name': full['name'], 'stage': full['stage'], 'score': full['score'],
+    from app.services.suppliers import SYSTEM_KEYS  # a tela nunca reenvia chaves de sistema
+    r = s.client.put(url(item), headers=H, json={**{k: v for k, v in full['data'].items() if k not in SYSTEM_KEYS}, 'name': full['name'], 'stage': full['stage'], 'score': full['score'],
                                                   'responsible_user_id': full['responsible_user_id'], 'legal_name': 'Editado por pessoa'})
     assert r.status_code == 200, r.text
     r = s.client.post(url(item, '/ai/aplicar'), headers=H, json={'run_id': p['run_id'], 'fields': [{'key': 'legal_name', 'choice': 0}, {'key': 'trade_name', 'choice': 0}]})

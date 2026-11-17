@@ -23,6 +23,7 @@ ACTION_LABELS = {"approve": "aprovar", "execute": "executar", "restore": "restau
 ALLOWED_STORE_ROLES = {"gestor", "desenvolvedor"}
 MANAGERS = ALLOWED_STORE_ROLES  # Legacy callers; no per-store grants in the normal removal flow.
 ROLE_DENIED = "Seu cargo não possui permissão para executar operações nas lojas."
+FOUR_EYES_DENIED = "A execução precisa ser confirmada por outra pessoa: quem aprovou o Dry Run não pode executá-lo."
 REQUIRED_CAPABILITIES = ("upload_files", "edit_products", "edit_published_products", "edit_others_products")
 GRANT_MINUTES = 30
 ENV_SCHEMA = """CREATE TABLE IF NOT EXISTS removal_environments(org TEXT,company TEXT,production INTEGER DEFAULT 0,
@@ -130,10 +131,11 @@ def permissions_for(db: Session, user, company):
 
 
 def operation_status(company):
-    """Informational only: no environment switch controls normal removal writes."""
+    """Estado exibido na tela: a escrita real só acontece com PRM_REMOVAL_PRODUCTION_ALLOWED=true (store_write_gate)."""
+    from app.services import store_write_gate
     if company not in STORE_COMPANIES:
         raise ValueError("Empresa inválida.")
-    return {"company": company, "production": True, "active": True, "four_eyes": False,
+    return {"company": company, "production": True, "active": store_write_gate.enabled("removal"), "four_eyes": four_eyes_required(),
             "authorization": "role-v1"}
 
 
@@ -160,7 +162,16 @@ def check_approval(db, actor, org, company, approver, action):
         raise PermissionDenied(ROLE_DENIED)
     if not user_may(db, approver, org, company, "approve"):
         raise ValueError("Aprovação sem usuário autorizado ativo; aprove novamente.")
-    return str(actor) == str(approver)
+    self_approved = str(actor) == str(approver)
+    if self_approved and action == "execute" and four_eyes_required():
+        raise PermissionDenied(FOUR_EYES_DENIED)
+    return self_approved
+
+
+def four_eyes_required():
+    """Quatro olhos na remoção: quem executa não pode ser quem aprovou o Dry Run (PRM_STORE_FOUR_EYES=false desliga).
+    Vale para executar; restaurar (desfazer uma remoção) continua possível por uma pessoa só, para não travar a recuperação."""
+    return os.environ.get("PRM_STORE_FOUR_EYES", "true").strip().lower() != "false"
 
 
 def people(db: Session, organization_id):

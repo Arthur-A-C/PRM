@@ -11,6 +11,13 @@ from app.models import Company, Offer, CatalogImport, ImportRow, OfferObservatio
 from app.models.refined_catalog import RefinedCatalogRun, RefinedCatalogItem, RefinedCatalogRaw
 from app.services.refined_catalog import load_policy, normalize_record, normalize_attribute, plain, fingerprint
 from app.services.refined_catalog_database import database_manifest, activate_run
+from app.services.catalog_attribute_analysis import AttributeAnalysis
+
+
+# Increment whenever the same catalog input must be rebuilt because the generated
+# snapshot schema/derived analyses changed. Catalog version alone only tracks source
+# data and must not make an older derived snapshot look current.
+SNAPSHOT_BUILD_VERSION = 2
 
 
 # Known companies keep the source codes used by the dashboard, CSS and filters; others get a short stable id.
@@ -32,27 +39,36 @@ def capture(db, organization_id):
     companies = list(db.scalars(select(Company).where(Company.organization_id == organization_id, Company.active.is_(True)).order_by(Company.id)))
     offers = list(db.scalars(select(Offer).where(Offer.organization_id == organization_id,
         Offer.company_id.in_([c.id for c in companies]), Offer.active.is_(True), Offer.excluded_from_analytics.is_(False)).order_by(Offer.id)))
-    ids = [o.id for o in offers]
     batches = list(db.scalars(select(CatalogImport).where(CatalogImport.organization_id == organization_id, CatalogImport.status == 'published').order_by(CatalogImport.created_at, CatalogImport.id)))
     raw, origin_batches = {}, {}
-    for row in db.scalars(select(ImportRow).join(CatalogImport, CatalogImport.id == ImportRow.catalog_import_id).where(
-            CatalogImport.organization_id == organization_id, ImportRow.offer_id.in_(ids), ImportRow.published.is_(True))
-            .order_by(CatalogImport.created_at, CatalogImport.id)):
+    # Never expand every offer id into an IN clause. Large catalogs can exceed psycopg's
+    # 65,535-parameter protocol limit; organization-scoped joins express the same filter
+    # with a constant number of parameters and keep tenant/active rules in the database.
+    offer_scope = (Offer.organization_id == organization_id, Company.organization_id == organization_id,
+                   Company.active.is_(True), Offer.active.is_(True), Offer.excluded_from_analytics.is_(False))
+    for row in db.scalars(select(ImportRow).join(CatalogImport, CatalogImport.id == ImportRow.catalog_import_id)
+            .join(Offer, Offer.id == ImportRow.offer_id).join(Company, Company.id == Offer.company_id).where(
+            CatalogImport.organization_id == organization_id, *offer_scope, ImportRow.published.is_(True))
+            .order_by(CatalogImport.created_at, CatalogImport.id, ImportRow.row_number, ImportRow.id)):
         raw[str(row.offer_id)] = row.raw_row
         origin_batches[str(row.offer_id)] = str(row.catalog_import_id)
     prices = defaultdict(dict)
     for price, observation in db.execute(select(OfferPrice, OfferObservation).join(OfferObservation, OfferObservation.id == OfferPrice.observation_id)
-            .where(OfferObservation.offer_id.in_(ids)).order_by(OfferObservation.imported_at, OfferObservation.id)):
+            .join(Offer, Offer.id == OfferObservation.offer_id).join(Company, Company.id == Offer.company_id)
+            .where(*offer_scope).order_by(OfferObservation.imported_at, OfferObservation.id,
+                                          OfferPrice.modality, OfferPrice.id)):
         prices[str(observation.offer_id)][price.modality] = {'kind': price.modality, 'amount': str(price.amount) if price.amount is not None else None,
             'raw_value': price.raw_value, 'state': price.state, 'visibility': 'public'}
     attrs = defaultdict(list)
     for a, definition in db.execute(select(OfferAttribute, AttributeDefinition).join(AttributeDefinition, AttributeDefinition.id == OfferAttribute.definition_id)
-            .where(OfferAttribute.offer_id.in_(ids), OfferAttribute.review_status != 'rejeitado').order_by(OfferAttribute.id)):
+            .join(Offer, Offer.id == OfferAttribute.offer_id).join(Company, Company.id == Offer.company_id)
+            .where(*offer_scope, OfferAttribute.review_status != 'rejeitado').order_by(OfferAttribute.id)):
         value = a.value_text if a.value_text is not None else a.value_numeric if a.value_numeric is not None else a.value_boolean
         if value is not None:
             attrs[str(a.offer_id)].append((definition.name, str(value)))
     # Rule-based enrichment (already reviewed import pipeline) is the main attribute source of ERP/scraped catalogs.
-    for enrichment in db.scalars(select(OfferEnrichment).where(OfferEnrichment.offer_id.in_(ids)).order_by(OfferEnrichment.offer_id)):
+    for enrichment in db.scalars(select(OfferEnrichment).join(Offer, Offer.id == OfferEnrichment.offer_id)
+            .join(Company, Company.id == Offer.company_id).where(*offer_scope).order_by(OfferEnrichment.offer_id)):
         for key, value in sorted((enrichment.attributes or {}).items()):
             if value not in (None, '', [], {}):
                 attrs[str(enrichment.offer_id)].append((key.replace('_', ' '), value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)))
@@ -114,6 +130,10 @@ def build_snapshot(data, organization_id, actor_id, version, actor_name=None, st
     if len(sources) != len(used):
         raise ValueError('Duas empresas usam o mesmo código de origem. Ajuste os códigos antes de publicar.')
     company_source = {c['id']: code for code, c in sources.items()}
+    attribute_analysis = AttributeAnalysis(
+        own_sources=[code for code, company in sources.items() if company['kind'] == 'own'],
+        competitor_sources=[code for code, company in sources.items() if company['kind'] == 'competitor'],
+    )
     counts, families, items, raw_records = {}, {}, [], []
     for source in sources:
         counts[source] = dict.fromkeys(['received','accepted','public_catalog','with_attributes','unknown_family','conflicting_attributes','attributes','unmapped_attributes','quarantine'], 0)
@@ -141,6 +161,7 @@ def build_snapshot(data, organization_id, actor_id, version, actor_name=None, st
             segment=row['subcategory_raw'], offer_id=row['id'], attribute_observations=attributes)
         item['title_search'] = plain(' '.join(str(v or '') for v in [row['name_raw'], row['external_code'], row['canonical_brand'], row['category_raw'], row['subcategory_raw']]))
         item['commercial'].update(prices=row['prices'], availability_raw=row['availability_raw'], availability_state=row['availability_state'], stock_raw=row['stock_quantity'])
+        attribute_analysis.observe(item, attributes)
         for attr in attributes:
             attr['item_id'] = row['id']
             for evidence in attr['evidence']:
@@ -160,10 +181,11 @@ def build_snapshot(data, organization_id, actor_id, version, actor_name=None, st
             family[key][source] = family[key].get(source, 0) + 1
         items.append(item)
         raw_records.append({'source_id': source, 'position': len(raw_records)+1, 'payload': row})
-    manifest = {'run_id': run_id, 'created_at': now, 'schema_version': 1, 'rule_version': policy['rule_version'],
+    manifest = {'run_id': run_id, 'created_at': now, 'schema_version': 1,
+        'snapshot_build_version': SNAPSHOT_BUILD_VERSION, 'rule_version': policy['rule_version'],
         'origin': 'registered_catalog', 'catalog_version': version, 'catalog_stamp': stamp, 'source_registry': sources,
         'counts': counts, 'families': families, 'inputs': data['imports'], 'matching_status': 'not_assessed',
-        'ai_calls': 0, 'elapsed_seconds': 0, 'attribute_analysis': None,
+        'ai_calls': 0, 'elapsed_seconds': 0, 'attribute_analysis': attribute_analysis.summary(),
         'audit': {'organization_id': str(organization_id), 'user_id': str(actor_id), 'user_name': actor_name, 'published_at': now,
                   'internal_count': sum(counts[s]['accepted'] for s,c in sources.items() if c['kind']=='own'),
                   'competitor_count': sum(counts[s]['accepted'] for s,c in sources.items() if c['kind']=='competitor'),
@@ -182,7 +204,8 @@ def publish_registered(db, organization_id, actor_id, expected_version, actor_na
     if {kinds[r['company_id']] for r in data['records']} != {'own', 'competitor'}:
         raise ValueError('Importe ao menos um produto interno e um concorrente antes de publicar.')
     old = database_manifest(db, organization_id)
-    if old and old.get('catalog_version') == version:
+    if (old and old.get('catalog_version') == version
+            and old.get('snapshot_build_version') == SNAPSHOT_BUILD_VERSION):
         return old
     manifest, items, raws = build_snapshot(data, organization_id, actor_id, version, actor_name, catalog_stamp(db, organization_id))
     db.add(RefinedCatalogRun(id=manifest['run_id'], organization_id=organization_id, status='validated', manifest=manifest))

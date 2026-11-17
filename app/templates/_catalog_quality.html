@@ -1,0 +1,23 @@
+{# Qualidade dos Catálogos (módulo do Codex integrado ao shell do PRM). IDs #cq-* são contratos de catalog-quality.js. #}
+<section class="cq" data-cq-root>
+  <div class="cmp-hero cq-hero">
+    <div><span class="cmp-kicker">Dados · Administração</span><h2>Completude cadastral e inconsistências dos catálogos</h2>
+      <p>Auditoria somente leitura das ofertas cadastradas. A pontuação mede presença de dados, não comprova equivalência técnica nem funcionamento de links.</p></div>
+    <div class="cmp-hero-actions"><a class="button-secondary" href="/exportacoes?conjunto=qualidade_catalogos">Abrir na Central de Exportações</a></div>
+  </div>
+  <p id="cq-status" class="cmp-notice" role="status" aria-live="polite">Carregando auditoria…</p>
+  <section id="cq-metrics" class="cq-metrics" aria-label="Indicadores"></section>
+  <details class="cq-method"><summary>Como calculamos a pontuação</summary><p id="cq-method"></p><p>Completo significa 100 pontos nos critérios de presença. Não comprova correção técnica. Ausência de imagem ou datasheet significa ausência registrada na base auditada. Links não são consultados na internet. Duplicidades são sugestões, nunca fusões automáticas.</p></details>
+  <form id="cq-filters" class="cq-filters">
+    <label>Busca<input name="q" maxlength="200" placeholder="Produto, SKU ou código"></label>
+    <label>Catálogo<input name="catalog" placeholder="Nome exato"></label>
+    <label>Fabricante<input name="manufacturer" placeholder="Nome exato"></label>
+    <label>Categoria<input name="category" placeholder="Nome exato"></label>
+    <label>Problema<select name="problem"><option value="">Todos</option><option value="images">Sem imagens</option><option value="description">Sem descrição</option><option value="manufacturer">Sem fabricante</option><option value="manufacturer_code">Sem código do fabricante</option><option value="category">Sem categoria</option><option value="specifications">Sem especificações</option><option value="datasheets">Sem datasheet</option><option value="similar_name">Nome semelhante</option><option value="duplicate">Possíveis duplicados</option><option value="invalid_link">Links inválidos registrados</option></select></label>
+    <label>Pontuação mínima<input name="minimum" type="number" min="0" max="100" value="0"></label>
+    <label>Pontuação máxima<input name="maximum" type="number" min="0" max="100" value="100"></label>
+    <button type="submit" class="button-primary">Filtrar</button><a id="cq-export" class="button-secondary" href="#">Exportar inconsistências CSV</a>
+  </form>
+  <div class="cq-table cmp-table-wrap"><table class="cmp-table"><thead><tr><th scope="col">Produto</th><th scope="col">Fabricante</th><th scope="col">Código / SKU</th><th scope="col">Catálogo</th><th scope="col">Categoria</th><th scope="col">Pontuação</th><th scope="col">Problemas</th></tr></thead><tbody id="cq-rows"></tbody></table></div>
+  <nav class="cq-pagination cmp-pagination" aria-label="Paginação"><button id="cq-prev" type="button" class="button-secondary">Anterior</button><span id="cq-page"></span><button id="cq-next" type="button" class="button-secondary">Próxima</button></nav>
+</section>

@@ -36,6 +36,18 @@ def supplier_followups(engine, settings):
         print(f"Follow-up de fornecedores: {type(exc).__name__}", flush=True)
 
 
+def supplier_task_alerts(engine):
+    """Avisos de tarefas internas de fornecedor vencidas (central de notificações). Falha aqui não para os alertas."""
+    try:
+        columns = {c["name"] for c in inspect(engine).get_columns("activity_alerts")}
+        if "supplier_task_id" in columns:
+            from app.services.notifications import scan_supplier_tasks
+            with Session(engine) as db, db.begin():
+                scan_supplier_tasks(db)
+    except Exception as exc:
+        print(f"Avisos de tarefas de fornecedor: {type(exc).__name__}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=["analysis", "cards", "transcription", "alerts", "text"], default="text")
@@ -52,6 +64,7 @@ def main():
                         for activity in db.scalars(select(Activity).where(Activity.approval == "published").with_for_update()).yield_per(100):
                             sync_alerts(db, activity)
                     supplier_followups(engine, settings)
+                    supplier_task_alerts(engine)
                     weekly_agenda_drafts(engine, settings)
                 else:
                     for stage in (["analysis", "cards"] if args.stage == "text" else [args.stage]):

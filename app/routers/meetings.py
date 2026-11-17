@@ -309,6 +309,24 @@ async def upload_txt(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession, se
     return {"id": str(revision.id)}
 
 
+# Teto diário de análises com IA (provedor pago) por pessoa; um campo meeting_ai_max_analyses_per_user_day em Settings, se existir, prevalece.
+MAX_AI_ANALYSES_PER_USER_DAY = 20
+
+
+def ai_daily_limit(db, user, settings):
+    """Conta as análises (não simuladas) pedidas pela pessoa nas últimas 24 h na organização; acima do teto, 429."""
+    from datetime import timedelta
+    limit = getattr(settings, "meeting_ai_max_analyses_per_user_day", None) or MAX_AI_ANALYSES_PER_USER_DAY
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    rows = db.execute(select(MeetingRun.created_at, MeetingRun.context).where(
+        MeetingRun.organization_id == user.organization_id, MeetingRun.stage == "analysis")).all()
+    used = sum(1 for created, context in rows
+               if (context or {}).get("requested_by") == str(user.id) and (context or {}).get("provider") != "fixture"
+               and (created if created.tzinfo else created.replace(tzinfo=timezone.utc)) >= since)
+    if used >= limit:
+        raise HTTPException(429, "Limite diário de análises com IA atingido. Tente novamente amanhã.")
+
+
 @router.post("/meetings/{identifier}/analyses", dependencies=[Write])
 def analyze(identifier: uuid.UUID, payload: AnalyzeInput, auth: CurrentAuth, db: DbSession, settings: AppSettings):
     meeting = get_meeting(db, auth.user, identifier, lock=True)
@@ -326,7 +344,11 @@ def analyze(identifier: uuid.UUID, payload: AnalyzeInput, auth: CurrentAuth, db:
             raise HTTPException(422, "Simulador disponível somente para fixture READ AI exata e ambiente habilitado")
     context = analysis_context(meeting, revision, settings, payload.provider)
     context["partial_accepted"] = payload.accept_partial
+    if payload.provider != "fixture":
+        ai_daily_limit(db, auth.user, settings)
     run = enqueue(db, meeting, "analysis", context, revision_id=revision.id)
+    if "requested_by" not in (run.context or {}):  # execução nova: registra quem pediu (fora da chave de idempotência)
+        run.context = {**run.context, "requested_by": str(auth.user.id)}
     db.commit()
     return {"id": str(run.id), "state": run.state}
 
