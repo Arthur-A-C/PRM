@@ -12,7 +12,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.services.digitalization_storage import COMPANIES, RUN_ID_RE, storage_root
+from app.services.digitalization_storage import COMPANIES, RUN_ID_RE, Tenant, _owned, storage_root
 
 STATUSES = {"draft", "approved", "validated"}
 MAX_RUNS = 2000
@@ -56,7 +56,7 @@ def _item(record: dict) -> dict | None:
     }
 
 
-def operations_overview(root: Path | None = None) -> dict:
+def operations_overview(root: Path | None = None, tenant: Tenant | None = None) -> dict:
     base = {"schema_version": 1, "generated_at": datetime.now(timezone.utc).isoformat(),
             "tracked_stages": ["draft", "approved", "validated"], "untracked_stages": ["csv", "woocommerce"],
             "failures_tracked": False, "items": [], "unreadable": 0, "truncated": False}
@@ -71,8 +71,11 @@ def operations_overview(root: Path | None = None) -> dict:
     items, unreadable = [], 0
     for folder in folders[:MAX_RUNS]:
         try:
-            item = _item(json.loads((folder / "record.json").read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
+            record = json.loads((folder / "record.json").read_text(encoding="utf-8"))
+            if not _owned(record, tenant):
+                continue
+            item = _item(record)
+        except (OSError, ValueError, TypeError, AttributeError):
             item = None
         if item is None or item["run_id"] != folder.name:
             unreadable += 1

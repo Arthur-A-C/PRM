@@ -29,7 +29,7 @@ from app.services.refined_catalog_database import database_manifest, list_refine
 from app.services.current_analysis import summarize_current
 from app.services.operations_overview import operations_overview
 from app.services.security import secrets_match
-from app.services.access import MANAGERS, SELLER_PAGES, visible_navigation
+from app.services.access import MANAGERS, SELLER_PAGES, run_tenant, visible_navigation
 
 
 router = APIRouter(include_in_schema=False)
@@ -71,7 +71,10 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
     try:
         engine = get_engine()
     except DatabaseNotConfigured as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        # O motivo (variável ausente) vai para o log do servidor, não para o navegador.
+        import logging
+        logging.getLogger(__name__).error("Banco não configurado: %s", exc)
+        raise HTTPException(status_code=503, detail="Banco de dados indisponível.") from exc
     with Session(engine) as db:
         auth = find_auth_context(db, raw_token, settings)
         if auth is None:
@@ -123,7 +126,7 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
             page_context["current_analysis"] = summarize_current(refined_manifest)
         if title in {"Dashboard", "Comparador", "Importações e qualidade"}:
             page_context["current_analysis"] = summarize_current(refined_manifest)
-            page_context["operations"] = operations_overview() if auth.user.role in {"gestor", "desenvolvedor"} else {"status": "restricted", "items": []}
+            page_context["operations"] = operations_overview(tenant=run_tenant(auth)) if auth.user.role in {"gestor", "desenvolvedor"} else {"status": "restricted", "items": []}
             return templates.TemplateResponse(request=request, name="shell.html", context=page_context)
         if title == "Comparação atual":
             try:

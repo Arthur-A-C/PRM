@@ -66,14 +66,15 @@ def test_download_before_expiration_still_works(env):
     assert response.status_code == 200 and "Fornecedor" in response.text
 
 
-def test_expired_download_is_gone_file_deleted_and_job_marked(env):
+def test_expired_download_is_gone_without_get_side_effects(env):
+    # Um GET não apaga nem altera nada: a limpeza do vencido fica com a manutenção periódica.
     job, folder = completed_job(env, env.seller, expires_in=timedelta(minutes=-1))
     response = web(env, env.seller).get(f"{BASE}/jobs/{job.id}/download")
     assert response.status_code == 410
-    assert not folder.exists()
+    assert folder.exists()
     env.db.refresh(job)
-    assert job.status == "expired" and job.audit.get("expired_at")
-    assert web(env, env.seller).get(f"{BASE}/jobs/{job.id}/download").status_code == 409
+    assert job.status == "completed" and not (job.audit or {}).get("expired_at")
+    assert web(env, env.seller).get(f"{BASE}/jobs/{job.id}/download").status_code == 410
 
 
 def test_export_all_is_refused_after_manager_is_demoted(env):

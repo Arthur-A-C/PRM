@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 
 from app.dependencies import CurrentAuth
+from app.services.access import run_tenant
 from app.services.security import secrets_match
 
 from app.services.datasheet_claude import gerar_datasheet_com_claude
@@ -18,7 +19,7 @@ from app.services.datasheet_portwell import generate_portwell_datasheet_full
 from app.services.datasheet_sag import generate_sag_datasheet_full
 from app.services.datasheet_validation import validate_analysis
 from app.schemas.registration import RegistrationProduct
-from app.services.digitalization_storage import approve_draft, create_draft, finalize_draft, load_run, run_file, validate_sku, verify_package
+from app.services.digitalization_storage import Tenant, approve_draft, create_draft, finalize_draft, load_run, run_file, validate_sku, verify_package
 from app.services.registration_package import process_image
 from app.services.product_image_limits import validate_product_image_count
 
@@ -35,6 +36,10 @@ def _require_authorized(auth: CurrentAuth, csrf_token: str | None) -> None:
     _require_manager(auth)
     if not csrf_token or not secrets_match(auth.login_session.csrf_hash, csrf_token):
         raise HTTPException(status_code=403, detail="Token CSRF inválido.")
+
+
+def _org(auth: CurrentAuth) -> Tenant:
+    return run_tenant(auth)
 
 
 def _require_manager(auth: CurrentAuth) -> None:
@@ -90,8 +95,12 @@ async def extrair_especificacoes(
             if document.page_count > 100:
                 raise ValueError("PDF excede 100 páginas.")
             extracted_text = "\n".join(page.get_text() for page in document)[:100000]
-    except (ValueError, RuntimeError) as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Falha ao ler o PDF: {exc}") from exc
+    except RuntimeError as exc:
+        # Mensagens internas do leitor de PDF ficam no log.
+        logger.warning("Falha ao ler PDF enviado: %s", exc)
+        raise HTTPException(status_code=400, detail="Falha ao ler o PDF: arquivo corrompido ou protegido.") from exc
 
     return {
         "success": True,
@@ -329,6 +338,7 @@ async def gerar_datasheet(
     try:
         draft = create_draft(
             empresa, codigo, nome, analysis, image_bytes, result.pdf,
+            organization_id=str(auth.user.organization_id), created_by=str(auth.user.id),
             image_processing={"format": "JPEG", "max_dimension": actual_size, "quality": quality, "rotations": rotations},
             previews=result.previews, warnings=result.avisos,
             pending=result.pendencias, source_check=result.conferencia_fontes,
@@ -357,8 +367,8 @@ async def gerar_datasheet(
 def get_execution(run_id: str, auth: CurrentAuth):
     _require_manager(auth)
     try:
-        record = load_run(run_id)
-        return verify_package(run_id) if record.get("status") == "validated" else record
+        record = load_run(run_id, _org(auth))
+        return verify_package(run_id, _org(auth)) if record.get("status") == "validated" else record
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -372,7 +382,7 @@ def approve_execution(
     _require_authorized(auth, csrf_token)
     _require_manager(auth)
     try:
-        return approve_draft(run_id, acknowledge_pending=acknowledge_pending)
+        return approve_draft(run_id, acknowledge_pending=acknowledge_pending, tenant=_org(auth))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -381,10 +391,10 @@ def approve_execution(
 def download_preview(run_id: str, index: int, auth: CurrentAuth):
     _require_manager(auth)
     try:
-        record = load_run(run_id)
+        record = load_run(run_id, _org(auth))
         if index < 1 or index > record.get("preview_count", 0):
             raise ValueError("Prévia não encontrada.")
-        path = run_file(run_id, "datasheet").parent / f"preview_{index}.png"
+        path = run_file(run_id, "datasheet", _org(auth)).parent / f"preview_{index}.png"
         if not path.is_file():
             raise ValueError("Prévia não encontrada.")
     except ValueError as exc:
@@ -396,8 +406,8 @@ def download_preview(run_id: str, index: int, auth: CurrentAuth):
 def download_datasheet(run_id: str, auth: CurrentAuth):
     _require_manager(auth)
     try:
-        record = load_run(run_id)
-        path = run_file(run_id, "datasheet")
+        record = load_run(run_id, _org(auth))
+        path = run_file(run_id, "datasheet", _org(auth))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return FileResponse(path, media_type="application/pdf", filename=f"{record['sku']}_Datasheet.pdf")
@@ -407,10 +417,10 @@ def download_datasheet(run_id: str, auth: CurrentAuth):
 def download_processed_image(run_id: str, index: int, auth: CurrentAuth):
     _require_manager(auth)
     try:
-        record = load_run(run_id)
+        record = load_run(run_id, _org(auth))
         if index < 1 or index > record["image_count"]:
             raise ValueError("Foto não encontrada.")
-        path = run_file(run_id, "datasheet").parent / f"image_{index}.jpg"
+        path = run_file(run_id, "datasheet", _org(auth)).parent / f"image_{index}.jpg"
         if not path.is_file():
             raise ValueError("Foto processada não encontrada.")
     except ValueError as exc:
@@ -422,8 +432,8 @@ def download_processed_image(run_id: str, index: int, auth: CurrentAuth):
 def download_package(run_id: str, auth: CurrentAuth):
     _require_manager(auth)
     try:
-        record = verify_package(run_id)
-        path = run_file(run_id, "package")
+        record = verify_package(run_id, _org(auth))
+        path = run_file(run_id, "package", _org(auth))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return FileResponse(path, media_type="application/zip", filename=f"{record['sku']}.zip")
@@ -454,8 +464,8 @@ async def finalize_digitization(
         ):
             for upload in uploads:
                 documents.append((role, upload.filename or role, await upload.read(50 * 1024 * 1024 + 1)))
-        record = finalize_draft(run_id, product, documents, new_version=new_version)
-        verify_package(run_id)
+        record = finalize_draft(run_id, product, documents, new_version=new_version, tenant=_org(auth))
+        verify_package(run_id, _org(auth))
         return {"run_id": run_id, "status": record["status"], "folder_path": record["folder_path"], "package_version": record["package_version"], "manifest": record["manifest"]}
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

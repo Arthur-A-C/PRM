@@ -24,6 +24,12 @@
 	tls internal
 }
 
+# Endereço antigo (http://<servidor>:8001, favoritos dos funcionários): só redireciona para o HTTPS.
+# Nenhuma página, API ou cookie é servido em HTTP; a porta pode ser fechada depois (PRM_LEGACY_HTTP_PORT).
+http://:8001 {
+	redir https://{$PRM_PUBLIC_HOST}{uri} 308
+}
+
 {$PRM_PUBLIC_HOST} {
 	import tls_{$PRM_TLS_MODE:acme}
 

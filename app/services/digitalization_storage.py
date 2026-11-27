@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from dataclasses import dataclass
 import os
 import re
 import shutil
@@ -65,6 +66,7 @@ def create_draft(
     *, image_processing: dict | None = None, previews: list[bytes] | None = None,
     warnings: list[str] | None = None, pending: list[str] | None = None,
     source_check: str = "",
+    organization_id: str | None = None, created_by: str | None = None,
 ) -> dict:
     if company not in COMPANIES:
         raise ValueError("Empresa inválida.")
@@ -91,6 +93,10 @@ def create_draft(
         "warnings": warnings or [], "pending": pending or [],
         "source_check": source_check, "preview_count": len(previews or []),
     }
+    if organization_id:
+        record["organization_id"] = str(organization_id)
+    if created_by:
+        record["created_by"] = str(created_by)
     try:
         for index, content in enumerate(processed_images, 1):
             run_dir.joinpath(f"image_{index}.jpg").write_bytes(content)
@@ -105,18 +111,41 @@ def create_draft(
     return record
 
 
-def load_run(run_id: str) -> dict:
+@dataclass(frozen=True)
+class Tenant:
+    """Who is opening a run.
+
+    Records written before tenant scoping carry no organization_id. They are visible only
+    when legacy is True, which the routers set while the deployment has a single
+    organization, so such records can never cross tenants (and are hidden once a
+    second organization exists).
+    """
+    organization_id: str
+    legacy: bool = False
+
+
+def _owned(record: dict, tenant: Tenant | None) -> bool:
+    if tenant is None:
+        return True
+    owner = record.get("organization_id")
+    return owner == tenant.organization_id or (owner is None and tenant.legacy)
+
+
+def load_run(run_id: str, tenant: Tenant | None = None) -> dict:
+    """Load a run; with a tenant, runs of other organizations look missing."""
     path = _run_dir(run_id, storage_root()) / "record.json"
     if not path.is_file():
         raise ValueError("Digitalização não encontrada.")
     record = json.loads(path.read_text(encoding="utf-8"))
     if record.get("run_id") != run_id:
         raise ValueError("Registro de digitalização inconsistente.")
+    if not _owned(record, tenant):
+        raise ValueError("Digitalização não encontrada.")
     return record
 
 
-def approve_draft(run_id: str, *, acknowledge_pending: bool = False) -> dict:
-    record = load_run(run_id)
+def approve_draft(run_id: str, *, acknowledge_pending: bool = False, tenant: Tenant | None = None) -> dict:
+    record = load_run(run_id, tenant)
     if record["status"] not in {"draft", "approved"}:
         raise ValueError("Somente rascunhos podem ser aprovados.")
     if record.get("pending") and not acknowledge_pending:
@@ -128,8 +157,8 @@ def approve_draft(run_id: str, *, acknowledge_pending: bool = False) -> dict:
     return record
 
 
-def run_file(run_id: str, kind: str) -> Path:
-    record = load_run(run_id)
+def run_file(run_id: str, kind: str, tenant: Tenant | None = None) -> Path:
+    record = load_run(run_id, tenant)
     root = storage_root()
     if kind == "datasheet":
         path = _run_dir(run_id, root) / "datasheet.pdf"
@@ -142,8 +171,8 @@ def run_file(run_id: str, kind: str) -> Path:
     return path
 
 
-def verify_package(run_id: str) -> dict:
-    record = load_run(run_id)
+def verify_package(run_id: str, tenant: Tenant | None = None) -> dict:
+    record = load_run(run_id, tenant)
     if record.get("status") != "validated":
         raise ValueError("Digitalização ainda não validada.")
     folder = Path(record["folder_path"])
@@ -158,7 +187,7 @@ def verify_package(run_id: str) -> dict:
             path = (folder / item["path"]).resolve()
             if not path.is_relative_to(folder.resolve()) or _sha(path.read_bytes()) != item["sha256"]:
                 raise ValueError(f"Arquivo final divergente: {item['path']}.")
-        package = run_file(run_id, "package")
+        package = run_file(run_id, "package", tenant)
         with zipfile.ZipFile(package) as archive:
             if archive.testzip() is not None or f"{record['sku']}/manifest.json" not in archive.namelist():
                 raise ValueError("ZIP final corrompido.")
@@ -193,8 +222,9 @@ def _document_name(sku: str, role: str, filename: str, ordinal: int) -> str:
 def finalize_draft(
     run_id: str, product: RegistrationProduct,
     documents: list[tuple[str, str, bytes]], *, new_version: bool = False,
+    tenant: Tenant | None = None,
 ) -> dict:
-    record = load_run(run_id)
+    record = load_run(run_id, tenant)
     if record["status"] == "validated":
         raise ValueError("Esta execução já foi finalizada; use o pacote existente ou crie novo rascunho.")
     if record["status"] != "approved":

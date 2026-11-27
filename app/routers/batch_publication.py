@@ -50,12 +50,15 @@ async def upload(auth: CurrentAuth, settings: AppSettings, empresa: Annotated[Li
                  csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     require_manager(auth, csrf_token)
     service = pipelines(auth, settings)
+    raw = None
     try:
         raw, _ = await batch_source(auth, settings, arquivo, envio, settings.batch_upload_mib)
         identifier = await run_in_threadpool(lambda: run(lambda: service.create(raw, empresa, *scope(auth), root=pasta_raiz)))
         consume(auth, settings, envio)
         return service.overview(identifier, *scope(auth))
     finally:
+        if envio and raw is not None:
+            raw.close()
         if arquivo:
             await arquivo.close()
 

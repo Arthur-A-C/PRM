@@ -188,3 +188,19 @@ def test_priority_edit_and_api_requires_csrf(world):
             assert set(client.get('/api/v1/planner/summary').json()) >= {'meetings_today', 'overdue_tasks', 'cards_review', 'followups'}
     finally:
         app.dependency_overrides.clear()
+
+
+def test_seller_followup_cannot_be_assigned_to_someone_else(world):
+    w = world
+    with pytest.raises(HTTPException) as denied:
+        planner_hub.create_item(w.db, w.seller, item(type='followup', title='Cobrar', date=TODAY, supplier_id=w.seller_supplier.id,
+                                                     assignee_user_id=w.manager.id))
+    assert denied.value.status_code == 403
+    w.db.rollback()
+    with pytest.raises(HTTPException) as foreign:
+        planner_hub.create_item(w.db, w.manager, item(type='followup', title='Cobrar', date=TODAY, supplier_id=w.supplier.id,
+                                                      assignee_user_id=w.outsider.id))
+    assert foreign.value.status_code == 403
+    w.db.rollback()
+    planner_hub.create_item(w.db, w.seller, item(type='followup', title='Cobrar', date=TODAY, supplier_id=w.seller_supplier.id)); w.db.commit()
+    assert w.db.scalars(select(SupplierTask)).one().assignee_user_id == w.seller.id

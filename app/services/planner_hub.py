@@ -188,8 +188,7 @@ def create_followup(db, user, supplier, payload):
         raise HTTPException(422, "Follow-up exige um fornecedor")
     from app.models.suppliers import SupplierTask
     from app.services import suppliers as supplier_service
-    owner = payload.assignee_user_id or user.id
-    supplier_service.responsible(db, user, owner)
+    owner = eligible_assignee(db, user, payload.assignee_user_id).id
     task = SupplierTask(supplier_id=supplier.id, organization_id=supplier.organization_id, actor_id=user.id, assignee_user_id=owner,
                         data={"title": payload.title, "description": payload.description, "due_date": payload.date.isoformat() if payload.date else None,
                               "priority": payload.priority, "status": "pendente", "completed_at": None, "origin": "planner"})

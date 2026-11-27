@@ -49,6 +49,7 @@ async def upload(auth: CurrentAuth, settings: AppSettings,
                  pasta_raiz: Annotated[str, Form()] = "",
                  csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     _require_authorized(auth, csrf_token)
+    raw = None
     try:
         raw, _ = await batch_source(auth, settings, arquivo, envio, settings.batch_upload_mib)
         store = BatchStore(settings)
@@ -57,6 +58,8 @@ async def upload(auth: CurrentAuth, settings: AppSettings,
         consume(auth, settings, envio)
         return store.detail(identifier, *scope(auth))
     finally:
+        if envio and raw is not None:
+            raw.close()
         if arquivo:
             await arquivo.close()
 

@@ -53,6 +53,9 @@ app = FastAPI(
 if allowed_host_list(settings.allowed_hosts):
     app.add_middleware(SameOriginMiddleware, allowed_hosts=allowed_host_list(settings.allowed_hosts))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_host_list(settings.allowed_hosts))
+else:
+    # Sem lista de hosts, a proteção de mesma origem continua ativa comparando Origin/Referer com o Host.
+    app.add_middleware(SameOriginMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)  # último adicionado = mais externo: cobre também o 400 de host
 app.mount("/static", StaticFiles(directory=Path("app/static")), name="static")
 app.include_router(health.router)

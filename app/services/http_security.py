@@ -71,10 +71,11 @@ class SameOriginMiddleware:
 
     Complementa o token CSRF (que já protege as rotas autenticadas) e cobre os formulários sem sessão
     (/login e /conta/senha). Requisições sem Origin e sem Referer (curl, scripts, healthcheck) seguem para as
-    demais verificações. Só é ativado quando PRM_ALLOWED_HOSTS está configurado.
+    demais verificações. Com PRM_ALLOWED_HOSTS vazio, aceita só a origem igual ao Host da própria requisição
+    (o navegador envia o Host do PRM e o Origin do site atacante, que então não coincidem).
     """
 
-    def __init__(self, app, allowed_hosts) -> None:
+    def __init__(self, app, allowed_hosts=()) -> None:
         self.app = app
         self.allowed = {h.lower() for h in allowed_hosts}
 
@@ -82,7 +83,8 @@ class SameOriginMiddleware:
         if scope["type"] == "http" and scope["method"] in UNSAFE_METHODS:
             headers = dict(scope.get("headers", ()))
             source = headers.get(b"origin") or headers.get(b"referer")
-            if source is not None and _source_host(source) not in self.allowed:
+            allowed = self.allowed or {_source_host(b"//" + headers.get(b"host", b""))}
+            if source is not None and _source_host(source) not in allowed - {""}:
                 from starlette.responses import PlainTextResponse
                 await PlainTextResponse("Origem da requisição não permitida.", status_code=403)(scope, receive, send)
                 return

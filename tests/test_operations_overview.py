@@ -49,5 +49,5 @@ def test_endpoint_is_manager_only(monkeypatch):
     with pytest.raises(HTTPException) as denied:
         operations.overview(SimpleNamespace(user=SimpleNamespace(role="vendedor")))
     assert denied.value.status_code == 403
-    monkeypatch.setattr(operations, "operations_overview", lambda: {"status": "no_runs", "items": []})
-    assert operations.overview(SimpleNamespace(user=SimpleNamespace(role="gestor")))["status"] == "no_runs"
+    monkeypatch.setattr(operations, "operations_overview", lambda **_: {"status": "no_runs", "items": []})
+    assert operations.overview(SimpleNamespace(user=SimpleNamespace(role="gestor", organization_id="org-a")))["status"] == "no_runs"

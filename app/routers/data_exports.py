@@ -144,11 +144,8 @@ def download(identifier: uuid.UUID, db: DbSession, auth: CurrentAuth, settings: 
     active(auth)
     job = _own(db, auth, identifier)
     if job.status == "completed" and job.expires_at is not None and _aware(job.expires_at) <= datetime.now(timezone.utc):
-        # Venceu e a manutenção ainda não passou: apaga agora e marca como expirada.
-        shutil.rmtree(exports.job_dir(settings, job), ignore_errors=True)
-        job.status = "expired"
-        job.audit = {**(job.audit or {}), "expired_at": datetime.now(timezone.utc).isoformat()}
-        db.commit()
+        # Venceu e a manutenção ainda não passou: recusa sem apagar nada (um GET não remove arquivos;
+        # a limpeza fica com a manutenção periódica ou com DELETE /jobs/{id}).
         raise HTTPException(410, "Exportação expirada. Gere novamente.")
     # A permissão é conferida de novo no download: quem deixou de ser gestor não baixa "exportar tudo" nem conjuntos de gestor.
     request = job.request or {}

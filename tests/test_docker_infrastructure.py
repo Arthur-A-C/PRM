@@ -17,8 +17,10 @@ def test_compose_is_isolated_and_has_all_workers():
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     services = config["services"]
     assert config["networks"]["isolated"]["internal"] is True
-    # Só o gateway publica portas, e só 80/443 (HTTPS pelo Caddy).
-    assert [p.rsplit(":", 1)[-1] for p in services["gateway"]["ports"]] == ["80", "443", "443/udp"]
+    # Só o gateway publica portas: 80/443 (HTTPS pelo Caddy) e a 8001 antiga, que só redireciona para o HTTPS.
+    assert [p.rsplit(":", 1)[-1] for p in services["gateway"]["ports"]] == ["80", "443", "443/udp", "8001"]
+    caddyfile = Path("docker/Caddyfile").read_text(encoding="utf-8")
+    assert "http://:8001 {\n\tredir https://{$PRM_PUBLIC_HOST}{uri} 308\n}\n" in caddyfile.replace("\r\n", "\n")
     assert [name for name, s in services.items() if "ports" in s] == ["gateway"]
     assert services["db"]["volumes"] == ["postgres:/var/lib/postgresql"]
     assert "${PRM_DB_PASSWORD:?" in services["db"]["environment"]["POSTGRES_PASSWORD"]
@@ -38,6 +40,11 @@ def test_compose_is_isolated_and_has_all_workers():
             with_store_credentials.add(name)
     assert with_store_credentials == {"api", "worker-registration", "worker-removal"}
     assert services["api"]["environment"]["FORWARDED_ALLOW_IPS"] == "${PRM_GATEWAY_IP:-172.16.250.10}"
+    # Chave do 2FA só como Docker secret, só na API (nunca em variável de ambiente).
+    assert services["api"]["secrets"] == ["prm_mfa_keys"]
+    assert services["api"]["environment"]["PRM_MFA_ENCRYPTION_KEYS_FILE"] == "/run/secrets/prm_mfa_keys"
+    assert not any("PRM_MFA_ENCRYPTION_KEYS" in (s.get("environment") or {}) for s in services.values())
+    assert [name for name, s in services.items() if "secrets" in s] == ["api"]
     radar = services["worker-radar"]
     assert radar["read_only"] is True and radar["networks"] == ["isolated", "radar-egress"]
     assert radar["environment"]["PRM_DATABASE_URL"].startswith("postgresql+psycopg://prm_radar:")

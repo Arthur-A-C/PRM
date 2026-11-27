@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.dependencies import AppSettings, CurrentAuth
 from app.routers.registration import require_manager
+from app.services.access import require_server_data
 from app.services import image_resolution as tool
 from app.services.local_uploads import Uploads
 
@@ -57,18 +58,21 @@ def run(action):
 @router.get("/pastas")
 def folders(auth: CurrentAuth, caminho: str | None = None):
     manager(auth)
+    require_server_data(auth)
     return run(lambda: tool.list_folders(caminho))
 
 
 @router.post("/previa")
 async def preview(body: Folder, auth: CurrentAuth, csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     require_manager(auth, csrf_token)
+    require_server_data(auth)
     return await run_in_threadpool(lambda: run(lambda: tool.preview(body.caminho, body.subpastas, body.tamanho)))
 
 
 @router.post("/processar")
 async def convert(body: Folder, auth: CurrentAuth, csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     require_manager(auth, csrf_token)
+    require_server_data(auth)
     task = await run_in_threadpool(lambda: run(lambda: tool.start_conversion(
         body.caminho, recursive=body.subpastas, size=body.tamanho, backup=body.mover_para_backup, confirmed=body.confirmar,
         owner=owner(auth))))
@@ -78,6 +82,7 @@ async def convert(body: Folder, auth: CurrentAuth, csrf_token: Annotated[str | N
 @router.post("/restaurar")
 async def restore(body: Folder, auth: CurrentAuth, csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     require_manager(auth, csrf_token)
+    require_server_data(auth)
     task = await run_in_threadpool(lambda: run(lambda: tool.start_restore(body.caminho, confirmed=body.confirmar, owner=owner(auth))))
     return task.public()
 

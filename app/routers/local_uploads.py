@@ -102,12 +102,21 @@ def cancel(identifier: str, auth: CurrentAuth, settings: AppSettings,
 
 
 async def batch_source(auth, settings, upload: UploadFile | None, envio: str, limit_mib: int):
-    """ZIP enviado diretamente ou montado a partir de uma pasta enviada pelo navegador: (bytes, nome)."""
+    """ZIP enviado diretamente ou montado a partir de uma pasta enviada pelo navegador: (arquivo, nome).
+
+    Devolve um arquivo binário posicionável em vez de bytes, para que um ZIP grande nunca fique
+    inteiro na memória: o Starlette já grava o upload multipart em disco e o envio é compactado
+    num arquivo temporário. Para um envio, quem chama fecha o arquivo devolvido.
+    """
     if envio:
-        return await run_in_threadpool(lambda: run(lambda: Uploads(settings).archive(envio, *scope(auth), limit_mib)))
+        return await run_in_threadpool(lambda: run(lambda: Uploads(settings).archive(envio, *scope(auth), limit_mib, streaming=True)))
     if upload is None or not upload.filename:
         raise HTTPException(422, "Selecione um arquivo ZIP ou uma pasta do computador.")
-    return await upload.read(limit_mib * MIB + 1), upload.filename
+    upload.file.seek(0, 2)
+    if upload.file.tell() > limit_mib * MIB:
+        raise HTTPException(413, f"ZIP acima do limite de {limit_mib} MiB deste módulo.")
+    upload.file.seek(0)
+    return upload.file, upload.filename
 
 
 def consume(auth, settings, envio: str):

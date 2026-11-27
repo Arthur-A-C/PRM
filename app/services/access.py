@@ -42,3 +42,34 @@ def public_product_data(value):
         return [public_product_data(v) for v in value]
     return deepcopy(value)
 
+
+def run_tenant(auth):
+    """Tenant scope for Digitalização runs (stored on disk, not in the database).
+
+    Runs written before tenant scoping have no organization; they stay visible only while
+    the deployment has exactly one organization.
+    """
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+
+    from app.db import get_engine
+    from app.models.identity import Organization
+    from app.services.digitalization_storage import Tenant
+
+    try:
+        with Session(get_engine()) as db:
+            organizations = db.scalar(select(func.count(Organization.id))) or 0
+    except Exception:  # sem banco para contar: falha fechada (só execuções já marcadas com a organização)
+        organizations = 0
+    return Tenant(str(auth.user.organization_id), legacy=organizations == 1)
+
+
+def require_server_data(auth):
+    """Server folders (Cadastro, Resolução de imagens) and store exports belong to the store
+    organization (PRM_STORE_ORGANIZATION_ID). Other organizations only use their own uploads.
+    When the variable is unset (single-tenant installs) the previous behaviour is kept."""
+    from app.services.store_config import StoreSettings
+
+    owner = StoreSettings().organization_id
+    if owner and str(auth.user.organization_id) != owner:
+        raise HTTPException(status_code=403, detail="Pastas e exportações do servidor não pertencem a esta organização.")

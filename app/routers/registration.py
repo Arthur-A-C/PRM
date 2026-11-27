@@ -15,6 +15,7 @@ from app.dependencies import CurrentAuth
 from app.schemas.registration import RegistrationProduct
 from app.services.registration_cigam import export_cigam_xlsx
 from app.services.registration_description import build_description
+from app.services.access import require_server_data, run_tenant
 from app.services.digitalization_storage import verify_package
 from app.services.registration_exports import load_company_export
 from app.services.registration_files import classify_files, configured_root, find_product_folder
@@ -47,11 +48,11 @@ class DescriptionRequest(BaseModel):
     run_id: str | None = None
 
 
-def require_validated_run(run_id: str | None, product: RegistrationProduct) -> dict:
+def require_validated_run(run_id: str | None, product: RegistrationProduct, auth: CurrentAuth) -> dict:
     if not run_id:
         raise HTTPException(status_code=409, detail="Finalize e valide a digitalização antes do cadastro.")
     try:
-        record = verify_package(run_id)
+        record = verify_package(run_id, run_tenant(auth))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if (record.get("status") != "validated" or record.get("company") != product.company
@@ -69,7 +70,7 @@ class FilePreviewRequest(BaseModel):
 @router.post("/descricao")
 def description(payload: DescriptionRequest, auth: CurrentAuth, csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     require_manager(auth, csrf_token)
-    require_validated_run(payload.run_id, payload.product)
+    require_validated_run(payload.run_id, payload.product, auth)
     html, warnings = build_description(payload.product)
     return {"html": html, "warnings": warnings, "status": "needs_review"}
 
@@ -80,7 +81,7 @@ def woo_preview(payload: DescriptionRequest, auth: CurrentAuth, csrf_token: Anno
     # All web access to the shared store credentials uses the same tenant gate.
     from app.routers.store_integrations import authorized_settings
     authorized_settings(auth)
-    require_validated_run(payload.run_id, payload.product)
+    require_validated_run(payload.run_id, payload.product, auth)
     try:
         return preview_live_product(payload.product)
     except ValueError as exc:
@@ -94,10 +95,11 @@ def files_preview(payload: FilePreviewRequest, auth: CurrentAuth, csrf_token: An
     require_manager(auth, csrf_token)
     try:
         if payload.run_id:
-            record = verify_package(payload.run_id)
+            record = verify_package(payload.run_id, run_tenant(auth))
             if record["company"] != payload.company or record["sku"] != payload.sku:
                 raise ValueError("Execução não corresponde à empresa e ao SKU selecionados.")
             return {"found": True, "sku": payload.sku, "run_id": payload.run_id, "files": classify_files(Path(record["folder_path"]))}
+        require_server_data(auth)
         folder = find_product_folder(configured_root(payload.company), payload.sku)
         if folder is None:
             return {"found": False, "sku": payload.sku, "files": None}
@@ -118,6 +120,8 @@ async def sheet_preview(
     if empresa not in {"choice", "sag", "portwell"}:
         raise HTTPException(status_code=400, detail="Empresa inválida.")
     try:
+        if not export_file:
+            require_server_data(auth)
         export_content = await export_file.read(25 * 1024 * 1024 + 1) if export_file else load_company_export(empresa)
         template = parse_woo_export(export_content)
         existing_skus = set(template.rows_by_sku)
@@ -140,10 +144,12 @@ async def woo_csv(
 ):
     require_manager(auth, csrf_token)
     product = parse_product(product_json)
-    require_validated_run(run_id, product)
+    require_validated_run(run_id, product, auth)
     if product.validation_status != "approved":
         raise HTTPException(status_code=409, detail="Aprovação explícita necessária antes do CSV WooCommerce.")
     try:
+        if not export_file:
+            require_server_data(auth)
         export_content = await export_file.read(25 * 1024 * 1024 + 1) if export_file else load_company_export(product.company)
         template = parse_woo_export(export_content)
         content, warnings = export_woo_csv(product, template)

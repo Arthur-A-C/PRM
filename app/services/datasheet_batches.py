@@ -202,15 +202,23 @@ def _folder_products(archive, entries, directories, settings, delimiter, company
     return products, documents
 
 
-def parse_archive(raw: bytes, settings, delimiter=",", *, identification="csv", company="", root=""):
+def parse_archive(raw, settings, delimiter=",", *, identification="csv", company="", root=""):
+    """raw is the ZIP as bytes or as a seekable binary file (kept on disk, never read whole)."""
     if identification not in {"csv", "folder"}:
         raise ValueError("Modo de identificação inválido.")
     if delimiter not in {",", ";", "\t"}:
         raise ValueError("Delimitador deve ser vírgula, ponto e vírgula ou tabulação.")
-    if len(raw) > settings.batch_upload_mib * 1024**2:
+    in_memory = isinstance(raw, (bytes, bytearray))
+    if in_memory:
+        size = len(raw)
+    else:
+        raw.seek(0, 2)
+        size = raw.tell()
+        raw.seek(0)
+    if size > settings.batch_upload_mib * 1024**2:
         raise ValueError("ZIP acima do limite configurado.")
     try:
-        archive = zipfile.ZipFile(io.BytesIO(raw))
+        archive = zipfile.ZipFile(io.BytesIO(raw) if in_memory else raw)
     except zipfile.BadZipFile as exc:
         raise ValueError("ZIP inválido.") from exc
     with archive:

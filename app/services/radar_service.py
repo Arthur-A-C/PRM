@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.models.identity import User
+from app.services.access import MANAGERS
 from app.models.product_radar import (RadarEvidence, RadarHistory, RadarMatch, RadarOpportunity,
                                       RadarProduct, RadarSearch, RadarSource)
 from app.services.radar_compare import catalog_candidates, classify
@@ -711,6 +712,10 @@ def save_opportunity(db, user, product, status="new", priority="normal", notes="
     responsible(db, user.organization_id, responsible_user_id)
     value = db.scalar(select(RadarOpportunity).where(RadarOpportunity.organization_id == user.organization_id,
                                                        RadarOpportunity.product_id == product.id))
+    if user.role not in MANAGERS:
+        # Vendedor só assume para si e só altera oportunidades livres ou já suas (mesma regra do Planner).
+        if responsible_user_id not in (None, user.id) or (value and value.responsible_user_id not in (None, user.id)):
+            raise ValueError("Somente gestores atribuem ou alteram oportunidades de outra pessoa.")
     before = {"status": value.status, "priority": value.priority, "responsible_user_id": str(value.responsible_user_id) if value.responsible_user_id else None} if value else None
     if not value:
         value = RadarOpportunity(organization_id=user.organization_id, product_id=product.id, created_by_id=user.id,

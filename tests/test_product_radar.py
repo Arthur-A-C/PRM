@@ -475,3 +475,25 @@ def test_paused_source_is_skipped_by_the_worker(radar_api):
 def test_worker_cannot_reach_docker_services_host_or_lan(url):
     with pytest.raises(Blocked):
         check_url(url)
+
+
+def test_seller_cannot_take_or_change_someone_elses_opportunity(radar_api):
+    timestamp = radar_service.now()
+    product = RadarProduct(organization_id=radar_api.org.id, canonical_key="e" * 64, title="IPC", source_url="https://x.example/p",
+                           first_seen_at=timestamp, last_seen_at=timestamp)
+    radar_api.db.add(product); radar_api.db.commit()
+    url = f"/api/v1/radar/products/{product.id}/opportunity"
+    radar_api.auth.user = radar_api.seller
+    # Vendedor não atribui a outra pessoa.
+    assert radar_api.web.put(url, headers=H, json={"responsible_user_id": str(radar_api.user.id)}).status_code == 422
+    # Pode assumir uma oportunidade livre para si.
+    assert radar_api.web.put(url, headers=H, json={"responsible_user_id": str(radar_api.seller.id)}).status_code == 200
+    radar_api.auth.user = radar_api.user
+    assert radar_api.web.put(url, headers=H, json={"responsible_user_id": str(radar_api.user.id)}).status_code == 200
+    # Depois que a gestora assumiu, o vendedor não altera nem a reatribui.
+    radar_api.auth.user = radar_api.seller
+    response = radar_api.web.put(url, headers=H, json={"status": "discarded", "responsible_user_id": str(radar_api.seller.id)})
+    assert response.status_code == 422
+    # Outra organização nem enxerga o produto.
+    radar_api.auth.user = radar_api.outsider
+    assert radar_api.web.put(url, headers=H, json={"status": "discarded"}).status_code == 404

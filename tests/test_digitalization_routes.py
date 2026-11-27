@@ -20,7 +20,7 @@ def test_claude_analysis_accepts_pdf_and_images_without_manual_specs(monkeypatch
         return SimpleNamespace(dados=data, resultado=SimpleNamespace(avisos=[], pendencias=[], conferencia_fontes="ok"), ciclos=1)
     monkeypatch.setattr("app.routers.digitalizacao.gerar_datasheet_com_claude", fake_generate)
     app.dependency_overrides[get_current_auth] = lambda: SimpleNamespace(
-        user=SimpleNamespace(role="gestor"), login_session=SimpleNamespace(csrf_hash=hash_secret("test-csrf")),
+        user=SimpleNamespace(role="gestor", id="user-a", organization_id="org-a"), login_session=SimpleNamespace(csrf_hash=hash_secret("test-csrf")),
     )
     image = io.BytesIO()
     Image.new("RGB", (10, 10), "blue").save(image, format="PNG")
@@ -42,7 +42,7 @@ def test_claude_analysis_accepts_pdf_and_images_without_manual_specs(monkeypatch
 def test_pdf_folder_and_package_survive_new_request(monkeypatch, tmp_path):
     monkeypatch.setenv("PRM_PRODUCT_STORAGE_ROOT", str(tmp_path))
     app.dependency_overrides[get_current_auth] = lambda: SimpleNamespace(
-        user=SimpleNamespace(role="gestor"),
+        user=SimpleNamespace(role="gestor", id="user-a", organization_id="org-a"),
         login_session=SimpleNamespace(csrf_hash=hash_secret("test-csrf")),
     )
     client = TestClient(app)
@@ -117,7 +117,7 @@ def test_pdf_folder_and_package_survive_new_request(monkeypatch, tmp_path):
 def test_pdf_only_can_be_generated_and_approved_but_not_packaged(monkeypatch, tmp_path):
     monkeypatch.setenv("PRM_PRODUCT_STORAGE_ROOT", str(tmp_path))
     app.dependency_overrides[get_current_auth] = lambda: SimpleNamespace(
-        user=SimpleNamespace(role="gestor"),
+        user=SimpleNamespace(role="gestor", id="user-a", organization_id="org-a"),
         login_session=SimpleNamespace(csrf_hash=hash_secret("test-csrf")),
     )
     client = TestClient(app)
@@ -159,7 +159,7 @@ def test_pdf_only_can_be_generated_and_approved_but_not_packaged(monkeypatch, tm
 def test_claude_image_reference_and_pending_approval(monkeypatch, tmp_path):
     monkeypatch.setenv("PRM_PRODUCT_STORAGE_ROOT", str(tmp_path))
     app.dependency_overrides[get_current_auth] = lambda: SimpleNamespace(
-        user=SimpleNamespace(role="gestor"),
+        user=SimpleNamespace(role="gestor", id="user-a", organization_id="org-a"),
         login_session=SimpleNamespace(csrf_hash=hash_secret("test-csrf")),
     )
     image = io.BytesIO()

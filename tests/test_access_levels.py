@@ -105,7 +105,7 @@ def test_navigation_and_seller_redirect(accounts):
     assert response.status_code==200
     for href in ('href="/digitalizacao"','href="/importacoes"','href="/gestao"','href="/integracoes-woocommerce"'):
         assert href not in response.text
-    assert 'href="/reunioes"' in response.text and 'href="/catalogos"' in response.text
+    assert 'href="/planner"' in response.text and 'href="/reunioes"' not in response.text and 'href="/catalogos"' in response.text
     assert client.get('/catalogos?internal=1').status_code==403
 
 

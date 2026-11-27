@@ -99,6 +99,24 @@ def test_same_origin_middleware() -> None:
     assert client.get("/x", headers={"Origin": "https://evil.example"}).status_code == 200
 
 
+def test_same_origin_without_allowed_hosts_compares_with_host() -> None:
+    # PRM_ALLOWED_HOSTS ausente não desliga a proteção: a origem precisa coincidir com o Host da requisição.
+    inner = Starlette(routes=[Route("/x", lambda r: PlainTextResponse("ok"), methods=["POST"])])
+    client = TestClient(SameOriginMiddleware(inner), base_url="http://prm.local:8000")
+    assert client.post("/x", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/x", headers={"Origin": "null"}).status_code == 403
+    assert client.post("/x", headers={"Origin": "http://prm.local:8000"}).status_code == 200
+    assert client.post("/x", headers={"Referer": "http://prm.local:8000/login"}).status_code == 200
+    assert client.post("/x").status_code == 200
+
+
+def test_session_cookie_is_secure_by_default_in_production() -> None:
+    from app.config import Settings
+    assert Settings(_env_file=None, environment="production").session_cookie_secure is True
+    assert Settings(_env_file=None, environment="production", session_cookie_secure=False).session_cookie_secure is False
+    assert Settings(_env_file=None, environment="development").session_cookie_secure is False
+
+
 def test_allowed_hosts_keep_internal_healthcheck() -> None:
     assert allowed_host_list("") == []
     assert allowed_host_list(" PRM.Empresa.com.br ,") == ["prm.empresa.com.br", "127.0.0.1", "localhost"]

@@ -140,8 +140,7 @@ def serialize(db, agenda, full=True):
 
 @router.get("/configuracao", dependencies=[Read])
 def configuration(auth: CurrentAuth, db: DbSession, settings: AppSettings):
-    options = agendas.settings_for(db, auth.user.organization_id)
-    db.commit()
+    options = agendas.settings_for(db, auth.user.organization_id)  # leitura: o padrão não é gravado num GET
     return {"enabled": options.enabled, "weekday": options.weekday, "draft_time": options.draft_time, "ai_enabled": options.ai_enabled,
             "planner_filter": options.planner_filter, "people": options.people,
             "integration": {"github_configured": bool(settings.github_token.get_secret_value()), "repository": settings.github_repository,

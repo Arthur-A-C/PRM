@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.services.upload_limits import DEFAULT_FILE_MIB
@@ -171,6 +171,14 @@ class Settings(BaseSettings):
     radar_max_search_seconds: int = Field(default=900, ge=60, le=3600)
     # Domínios nossos (lojas próprias) que nunca devem ser tratados como concorrentes; separados por vírgula.
     radar_excluded_domains: str = ""
+
+    @model_validator(mode="after")
+    def _secure_cookie_in_production(self):
+        # Sem PRM_SESSION_COOKIE_SECURE explícito, produção usa cookie Secure (só HTTPS). Desenvolvimento local
+        # em HTTP continua funcionando; quem precisar de HTTP em produção define a variável como false.
+        if "session_cookie_secure" not in self.model_fields_set and self.environment.strip().lower() in {"production", "prod"}:
+            self.session_cookie_secure = True
+        return self
 
 
 @lru_cache
