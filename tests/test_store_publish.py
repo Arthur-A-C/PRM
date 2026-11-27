@@ -143,9 +143,11 @@ def test_owner_org_and_expired_lease(policy,settings):
     job=jobs.claim()
     assert jobs.claim() is None
     with jobs.db() as db: db.execute("UPDATE jobs SET lease=0")
-    assert jobs.claim() is None
+    # A dead worker's read-only preview goes back to the queue (never 'uncertain'); its late answer is ignored.
+    again=jobs.claim()
+    assert again and again["sku"]==job["sku"] and again["token"]!=job["token"]
     jobs.finish(job,"done")
-    assert jobs.detail(identifier,"org","owner")["items"][0]["state"]=="uncertain"
+    assert jobs.detail(identifier,"org","owner")["items"][0]["state"]=="preview_running"
 
 
 @pytest.mark.parametrize("host",["choicetech.com.br","sagloja.devsplcomunic.com.br","portwell.com.br"])

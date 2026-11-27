@@ -17,3 +17,10 @@
 #api-registration .api-dry-run pre { max-height: 24rem; overflow: auto; font-size: .7rem; white-space: pre-wrap; }
 #api-registration .api-choices { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
 #api-registration .api-choice { display: inline-flex; gap: .4rem; align-items: center; font-size: .78rem; }
+/* Painel do lote (contadores clicáveis = filtro), filtros e paginação. */
+#api-registration-dashboard { display: grid; gap: .5rem; margin-bottom: .75rem; }
+#api-registration-counters .prm-kpi { font: inherit; text-align: left; cursor: pointer; }
+#api-registration-counters .prm-kpi.is-ok > strong { color: var(--cc-ok, inherit); }
+#api-registration-filters { flex-wrap: wrap; gap: .5rem 1rem; margin-top: .75rem; }
+#api-registration-filters label { display: inline-flex; align-items: center; gap: .4rem; font-size: .78rem; }
+#api-registration-filters select { max-width: 28rem; }

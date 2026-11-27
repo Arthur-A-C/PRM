@@ -25,10 +25,11 @@ def credentials_for(company: str, settings=None) -> WooCredentials:
 
 
 class WooClient:
-    def __init__(self, credentials: WooCredentials, *, transport: httpx.BaseTransport | None = None, timeout=20):
+    def __init__(self, credentials: WooCredentials, *, transport: httpx.BaseTransport | None = None, timeout=20,
+                 connect_timeout=None, retry=None):
         self.credentials = credentials
         self.client = http_client(credentials.base_url, "wc/v3", auth=(credentials.key, credentials.secret),
-                                  timeout=timeout, transport=transport)
+                                  timeout=timeout, transport=transport, connect_timeout=connect_timeout, retry=retry)
 
     def close(self):
         self.client.close()

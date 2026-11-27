@@ -436,6 +436,9 @@ def test_wcda_label_conflict_blocks_and_linked_document_is_ignored(jobs, setting
 # --- Falhas, concorrência e recuperação -----------------------------------------------------
 
 def test_partial_upload_failure_keeps_uploaded_media_and_retry_does_not_duplicate(jobs, settings):
+    # Explicit recovery path; the automatic retry of a 5xx is covered in test_registration_resilience.py.
+    from app.services.store_resilience import ResilienceSettings
+    jobs.resilience = ResilienceSettings(_env_file=None, auto_retries=0)
     store = Store(wcda=[]); store.fail_upload = {"Desenho"}
     identifier, _ = preview(jobs, settings, store)
     item = publish(jobs, settings, store, identifier)

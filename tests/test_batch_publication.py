@@ -318,6 +318,9 @@ def test_partial_failure_isolated_and_resumed_without_duplicate_uploads(tmp_path
     shop = Shop()
     shop.fail_upload = {"ABC-9_Manual"}
     pipes, identifier = ready(tmp_path, app_settings, store_settings, shop)
+    # Explicit resume path; automatic retries of a 5xx are covered in test_registration_resilience.py.
+    from app.services.store_resilience import ResilienceSettings
+    pipes.jobs.resilience = ResilienceSettings(_env_file=None, auto_retries=0)
     pipes.approve(identifier, "org", "owner"); pipes.publish(identifier, "org", "owner", confirmed=True); drain(pipes, shop)
     view = rows(pipes, identifier)
     assert view["000123"]["store"] == "done" and view["000124"]["store"] == "done" and view["ABC-9"]["store"] == "error"

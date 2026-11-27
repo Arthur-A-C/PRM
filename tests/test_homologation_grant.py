@@ -164,6 +164,8 @@ def test_missing_permissions_stop_before_any_upload(jobs, settings, field, value
 
 
 def test_partial_upload_failure_needs_new_grant_and_never_duplicates(jobs, settings):
+    from app.services.store_resilience import ResilienceSettings
+    jobs.resilience = ResilienceSettings(_env_file=None, auto_retries=0)  # explicit recovery path
     s = store(wcda=[]); s.fail_upload = {"Desenho"}
     identifier, item = prepared(jobs, settings, s)
     grant(jobs, identifier, item)

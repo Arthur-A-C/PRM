@@ -9,6 +9,7 @@ media is never deleted.
 import hashlib
 import json
 import re
+import time
 import mimetypes
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
@@ -19,6 +20,7 @@ import io
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services import store_protection as protection
 from app.services import store_write_gate
 from app.services.store_config import ROOT, secure_url
 from app.services.upload_limits import DEFAULT_FILE_MIB, check_size, file_hash
@@ -91,10 +93,21 @@ def snapshot_hash(product):
 REQUIRED_CAPABILITIES = ("upload_files","edit_products","edit_published_products","edit_others_products")
 
 
+class UploadRefused(ValueError):
+    """The store answered the media upload with an explicit refusal (status kept for retry classification)."""
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
 class StagingPublisher:
-    def __init__(self, company, sku, settings, policy, journal, *, transport=None, grant=None, authorization_check=None):
+    def __init__(self, company, sku, settings, policy, journal, *, transport=None, grant=None, authorization_check=None,
+                 baseline=None, resilience=None):
         self.company,self.sku,self.policy,self.journal,self.grant=company,sku,policy,journal,grant
         self.authorization_check = authorization_check
+        # baseline(): product as read by the approved Dry Run (private snapshot), for field-level diagnostics.
+        self.baseline = baseline
+        self.resilience = resilience
         wc=credentials_for(company,settings)
         wp=settings.credentials(company,"wp")
         if secure_url(wp.base_url)!=secure_url(wc.base_url):
@@ -106,8 +119,13 @@ class StagingPublisher:
         else:
             policy.authorize(wc.base_url,sku)
         # Writes authenticate as the WordPress application-password user: capabilities are inspectable.
-        self.woo=WooClient(WooCredentials(wp.base_url,wp.username,wp.password),transport=transport,timeout=settings.timeout)
-        self.wp=http_client(wp.base_url,"wp/v2",auth=(wp.username,wp.password),transport=transport,timeout=settings.timeout)
+        timeout=resilience.read_timeout if resilience else settings.timeout
+        connect=resilience.connect_timeout if resilience else None
+        retry=resilience.policy() if resilience else None
+        self.woo=WooClient(WooCredentials(wp.base_url,wp.username,wp.password),transport=transport,timeout=timeout,
+                           connect_timeout=connect,retry=retry)
+        self.wp=http_client(wp.base_url,"wp/v2",auth=(wp.username,wp.password),transport=transport,timeout=timeout,
+                            connect_timeout=connect,retry=retry)
 
     def close(self):
         self.woo.close();self.wp.close()
@@ -119,14 +137,32 @@ class StagingPublisher:
         if not isinstance(caps,dict): raise ValueError("Capacidades do usuário WordPress indisponíveis.")
         missing=[c for c in REQUIRED_CAPABILITIES if caps.get(c) is not True]
         allow=lambda response:{m.strip().upper() for m in response.headers.get("allow","").split(",") if m.strip()} if response.status_code==200 else set()
-        product_allow=allow(self.woo.client.options(f"products/{product_id}"))
-        media_allow=allow(self.wp.options("media"))
+        product_allow=allow(self.options(self.woo.client,f"products/{product_id}"))
+        media_allow=allow(self.options(self.wp,"media"))
         if "PUT" not in product_allow: missing.append(f"PUT products/{product_id}")
         if "POST" not in media_allow: missing.append("POST media")
         if missing:
             raise ValueError("Permissões insuficientes para gravação: "+", ".join(missing)+". Nada enviado.")
         return {"user_id":me.get("id"),"capabilities":list(REQUIRED_CAPABILITIES),
                 "product_allow":sorted(product_allow),"media_allow":sorted(media_allow)}
+
+    def options(self, client, path):
+        """OPTIONS is read-only: repeated on timeout, network failure, 429 or 5xx like the GETs."""
+        from app.services import store_resilience
+        tuning=getattr(self,"resilience",None)  # RemovalExecutor builds its own clients without it
+        policy=tuning.policy() if tuning else None
+        attempt=0
+        while True:
+            try:
+                response=client.options(path)
+                if not policy or attempt>=policy.retries or not (response.status_code==429 or response.status_code>=500):
+                    return response
+                wait=store_resilience.retry_after_seconds(response.headers.get("retry-after"))
+            except (httpx.TimeoutException,httpx.NetworkError,httpx.RemoteProtocolError):
+                if not policy or attempt>=policy.retries: raise
+                wait=None
+            store_resilience.sleep(policy.delay(attempt,wait))
+            attempt+=1
 
     def library_match(self, sha):
         """Media identity lookup: a prior upload of the same bytes carries prm-<sha16> in its URL."""
@@ -151,12 +187,12 @@ class StagingPublisher:
         if found:
             self.journal.put(key,{"state":"done","media":found})
             return {**found,"reused":"library"}
-        if saved and saved["state"]!="rejected":
+        if saved and saved["state"]!="rejected" and not self.settled(saved):
             raise ValueError("Upload anterior incerto; reconciliação manual necessária.")
         # Persist BEFORE sending. Crash between response and save cannot duplicate on retry.
         if self.authorization_check: self.authorization_check()
         store_write_gate.require("publish")  # trava global, antes de marcar o envio
-        self.journal.put(key,{"state":"sending"})
+        self.journal.put(key,{"state":"sending","at":time.time(),"previous":(saved or {}).get("state")})
         name=upload_name(expected["name"],key,expected.get("role","gallery"))
         try:
             with open(path,"rb") as handle:
@@ -166,7 +202,7 @@ class StagingPublisher:
             if response.status_code!=201:
                 # Explicit refusal: a later retry may resend, after the library identity check above.
                 self.journal.put(key,{"state":"rejected","status":response.status_code})
-                raise ValueError(store_refusal(response, current["bytes"]))
+                raise UploadRefused(store_refusal(response, current["bytes"]),response.status_code)
             result=response.json()
             if type(result.get("id")) is not int or result["id"]<=0 or not result.get("source_url"):
                 raise ValueError("Resposta de upload inválida.")
@@ -177,6 +213,23 @@ class StagingPublisher:
             raise
         except Exception:
             raise ValueError("Upload não confirmado; verificar antes de reprocessar.") from None
+
+    def settled(self, saved):
+        """An unconfirmed upload ('sending') may be resent only after the library lookup above found nothing
+        AND the original request can no longer be in flight (its whole upload timeout has elapsed).
+        Older journal entries without a timestamp stay manual."""
+        at=saved.get("at") if saved.get("state")=="sending" else None
+        return isinstance(at,(int,float)) and time.time()-at > self.policy.upload_timeout_seconds+120
+
+    def protected_changes(self, current):
+        """Field-level difference between the approved Dry Run's product and the current one ([] if unknown)."""
+        try:
+            before=self.baseline() if getattr(self,"baseline",None) else None
+        except Exception:
+            before=None
+        if not isinstance(before,dict):
+            return None
+        return protection.diff(_protected_fields(before),_protected_fields(current))
 
     def execute(self, plan, *, audit=lambda event, detail=None: None):
         """Files only: one PUT limited to images and the existing _wcda_arquivos metadata."""
@@ -198,15 +251,24 @@ class StagingPublisher:
         audit("permissions_verified",self.verify_permissions(product["id"]))
         update_key=grants.update_key(product["id"],dry["dry_run_sha256"])
         previous=self.journal.get(update_key)
-        if previous:
+        if previous and previous.get("state")!="not_applied":
             if self.matches(product,previous):
                 self.journal.put(update_key,{**previous,"state":"done"})
                 return {"status":"done","verified":True,"reconciled":True}
-            raise ValueError("Atualização anterior incerta; reconciliar antes de tentar novamente.")
+            # Uncertain PUT: the store is consulted first. Only when the product still shows exactly the
+            # images and documents captured before that PUT is it proven unapplied and sent again.
+            if previous.get("state")!="sending" or not self.unapplied(product,previous):
+                raise ValueError("Atualização anterior incerta; reconciliar antes de tentar novamente.")
+            self.journal.put(update_key,{**previous,"state":"not_applied","checked_at":time.time()})
+            audit("previous_put_not_applied",{"images":len(product.get("images",[]))})
         if snapshot_hash(product)!=plan["snapshot_hash"]:
-            raise ValueError("Produto alterado desde a prévia; refaça a prévia.")
+            raise protection.ProtectedFieldsChanged(file_changes(self.baseline,product))
         if plan.get("protected_hash") and not protected_matches(product, plan["protected_hash"]):
-            raise ValueError("Campos protegidos alterados desde a prévia; nada enviado.")
+            changes=self.protected_changes(product)
+            if changes is None or protection.real(changes):
+                raise protection.ProtectedFieldsChanged(changes or [])
+            # Same values written differently (or an older hash algorithm): never blocks, always audited.
+            audit("protected_format_only",{"fields":[c["field"] for c in changes]})
         # Plan files and Dry Run actions come from the same ordered list; identical bytes may repeat.
         if len(plan["images"])!=len(dry["images"]["actions"]) or len(plan["downloads"])!=len(dry["documents"]["actions"]):
             raise ValueError("Plano de arquivos inconsistente com o Dry Run.")
@@ -221,8 +283,13 @@ class StagingPublisher:
             uploaded[item["sha256"]]=media
             audit("upload_reused" if media["reused"] else "upload_done",{"name":item["name"],"media_id":media["id"]})
         fresh=self.woo.product(product["id"])
-        if snapshot_hash(fresh)!=plan["snapshot_hash"] or _protected_hash(fresh)!=_protected_hash(product):
-            raise ValueError("Alteração concorrente detectada; mídia enviada preservada para reconciliação.")
+        if snapshot_hash(fresh)!=plan["snapshot_hash"]:
+            raise protection.ProtectedFieldsChanged(file_changes(lambda:product,fresh),during_upload=True)
+        if _protected_hash(fresh)!=_protected_hash(product):
+            changes=protection.diff(_protected_fields(product),_protected_fields(fresh))
+            if protection.real(changes) or not changes:
+                raise protection.ProtectedFieldsChanged(changes,during_upload=True)
+            audit("protected_format_only",{"fields":[c["field"] for c in changes],"during_upload":True})
         before_wcda=product_snapshot(fresh)["wcda"]
         payload={}
         if scope is not None:
@@ -335,6 +402,15 @@ class StagingPublisher:
         return {"status":"rolled_back","verified":True,"media_kept":entry["rollback"]["media_uploaded"],"media_deletion":False}
 
     @staticmethod
+    def unapplied(product, entry):
+        """The product still has exactly the images and _wcda_arquivos captured right before the uncertain PUT."""
+        rollback=entry.get("rollback") or {}
+        wcda=product_snapshot(product)["wcda"]
+        before=rollback.get("meta_data") or []
+        return ([i.get("id") for i in product.get("images",[])]==[i.get("id") for i in rollback.get("images",[])]
+                and len(wcda)<=1 and (wcda[0]["value"] if wcda else None)==(before[0]["value"] if before else None))
+
+    @staticmethod
     def matches(product, expected):
         wcda=product_snapshot(product)["wcda"]
         return ([i.get("id") for i in product.get("images",[])]==expected["images"]
@@ -383,6 +459,25 @@ def protected_matches(product, stored):
     return bool(stored) and stored in {_protected_hash(product),_legacy_protected_hash(product)}
 
 
+def file_changes(baseline, current):
+    """Images/_wcda_arquivos changed by someone else since the reference read (field names only)."""
+    try:
+        before=baseline() if baseline else None
+    except Exception:
+        before=None
+    if not isinstance(before,dict):
+        return [{"field":"files","group":"Arquivos","label":"Imagens ou documentos vinculados","kind":"real"}]
+    old,new=product_snapshot(before),product_snapshot(current)
+    changes=[]
+    if [i.get("id") for i in old["images"]]!=[i.get("id") for i in new["images"]]:
+        changes.append({"field":"images","group":"Arquivos","label":"Imagens vinculadas","kind":"real"})
+    if old["wcda"]!=new["wcda"]:
+        changes.append({"field":"_wcda_arquivos","group":"Arquivos","label":"Documentos (WCDA)","kind":"real"})
+    if old["sku"]!=new["sku"] or old["id"]!=new["id"]:
+        changes.append({"field":"sku","group":"Identificação","label":"SKU","kind":"real"})
+    return changes or [{"field":"files","group":"Arquivos","label":"Imagens ou documentos vinculados","kind":"real"}]
+
+
 def store_refusal(response, size):
     """Readable reason for a refused media upload. Size limits (413, upload_max_filesize, post_max_size)
     belong to the store's server, not to the PRM, and are named as such; never reported as DNS/network."""
@@ -402,5 +497,8 @@ def store_refusal(response, size):
         return (f"A loja recusou o arquivo de {human(size)} por tamanho (HTTP {response.status_code}): o limite do servidor "
                 "da loja (WordPress/PHP upload_max_filesize/post_max_size ou proxy) é menor. O PRM aceita até 1 GB, mas não altera "
                 "o limite da loja." + (f" Resposta da loja: {detail}." if detail else "") + " Sem retry automático.")
+    if response.status_code == 429 or response.status_code >= 500:
+        return (f"A loja recusou o upload temporariamente (HTTP {response.status_code})." + (f" Resposta da loja: {detail}." if detail else "")
+                + " Nova tentativa só depois de conferir a biblioteca de mídia.")
     return (f"A loja recusou o upload (HTTP {response.status_code})." + (f" Resposta da loja: {detail}." if detail else "")
             + " Sem retry automático.")

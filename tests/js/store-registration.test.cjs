@@ -84,3 +84,20 @@ test('Status badges always carry text, distinguish approval and use the shared t
   for (const state of ['preview_queued','preview_running','review','awaiting_main','nothing','blocked','queued','running','done','error','uncertain','rollback_queued','rollback_running','rolled_back','rollback_error'])
     assert.ok(context.registrationStatus({state})[0].length > 2, state);
 });
+
+test('Large-batch filters and recovery selections', () => {
+  const items = [
+    {sku: '111', state: 'error', category: 'bloqueados_alteracao', error: 'Alteração real desde a prévia em: Estoque (Quantidade em estoque). Nada enviado.'},
+    {sku: '112', state: 'error', category: 'erros_temporarios', error: 'Tempo limite excedido ao consultar a loja.'},
+    {sku: '113', state: 'done', category: 'enviados', error: ''},
+    {sku: '214', state: 'queued', category: 'erros_temporarios', error: 'Falha temporária; nova tentativa automática 1/3.'}];
+  assert.deepEqual(Array.from(context.registrationFilter(items, {category: 'erros_temporarios'})).map(i => i.sku), ['112', '214']);
+  assert.deepEqual(Array.from(context.registrationFilter(items, {error: items[0].error})).map(i => i.sku), ['111']);
+  assert.deepEqual(Array.from(context.registrationFilter(items, {sku: '11'})).map(i => i.sku), ['111', '112', '113']);
+  const all = new Map(items.map(i => [i.sku, {select: true}]));
+  assert.deepEqual(Array.from(context.registrationSelected(items, all, 'revalidar')), ['111', '112']);  // never a done item
+  assert.deepEqual(Array.from(context.registrationSelected(items, all, 'retentar')), ['112']);  // scheduled retry stays in the queue
+  assert.equal(context.registrationFailureText({failure: {label: 'Bloqueado por alteração real', fields: ['Quantidade em estoque']}}),
+    'Bloqueado por alteração real: Quantidade em estoque');
+  assert.equal(context.registrationFailureText({}), '');
+});

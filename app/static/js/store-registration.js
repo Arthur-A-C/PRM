@@ -36,7 +36,24 @@ function registrationStatus(item) {
 }
 function registrationSelected(items, choices, action) {
   return items.filter(i => choices.get(i.sku)?.select && (action === "aprovar" ? registrationEligible(i) && !i.approval : action === "confirmar" ? registrationEligible(i) && i.approval :
-    action === "restaurar" ? i.can_rollback : action === "escopo" ? REGISTRATION_REPREVIEW.includes(i.state) : true)).map(i => i.sku);
+    action === "restaurar" ? i.can_rollback : action === "escopo" ? REGISTRATION_REPREVIEW.includes(i.state) :
+    action === "revalidar" ? REGISTRATION_REVALIDATE.includes(i.state) : action === "retentar" ? i.category === "erros_temporarios" && i.state === "error" : true)).map(i => i.sku);
+}
+// Painel do lote: contadores na ordem de leitura do processo (rótulos vêm do backend).
+const REGISTRATION_REVALIDATE = ["error", "blocked", "awaiting_product"];
+const REGISTRATION_COUNTERS = [["aguardando_consulta", ""], ["em_processamento", ""], ["aguardando_aprovacao", ""], ["previa_pronta", ""],
+  ["na_fila_envio", ""], ["enviados", "is-ok"], ["sem_alteracao", ""], ["erros_temporarios", "is-warn"], ["bloqueados_alteracao", "is-alert"],
+  ["incertos", "is-warn"], ["aguardando_produto", "is-warn"], ["bloqueados_previa", "is-alert"], ["erros", "is-alert"]];
+const REGISTRATION_ALWAYS = ["aguardando_consulta", "em_processamento", "aguardando_aprovacao", "previa_pronta", "enviados", "erros_temporarios", "bloqueados_alteracao"];
+function registrationFilter(items, filter) {
+  const sku = String(filter?.sku || "").trim().toLowerCase();
+  return items.filter(i => (!filter?.category || i.category === filter.category) && (!filter?.error || i.error === filter.error) &&
+    (!sku || String(i.sku).toLowerCase().includes(sku)));
+}
+function registrationFailureText(item) {
+  const f = item.failure;
+  if (!f || !f.fields?.length) return "";
+  return `${f.label}: ${f.fields.join(", ")}`;
 }
 function registrationEligible(item) {
   return item.state === "review" && !item.needs_refresh && !item.disabled && !item.requires_manual_review &&
@@ -55,12 +72,14 @@ function registrationSelectionCount(items, choices) {
   const api="/api/v1/cadastro-api";let selected=new URLSearchParams(location.search).get("lote"),busy=false,current=null;
   // Per-item approval choices survive the 4s polling re-render.
   const choices=new Map(),autoOpened=new Set();
+  // Filters and the page size survive the polling too; large batches render 100 rows at a time.
+  const filters={category:"",error:"",sku:""};let limit=100;
   function updateSelection() {
     const count=registrationSelectionCount(current?.items||[],choices),all=$("api-registration-select-all");
     all.checked=count.eligible>0&&count.selected===count.eligible;
     all.indeterminate=count.selected>0&&count.selected<count.eligible;
     all.disabled=!count.eligible;
-    $("api-registration-selection-count").textContent=`${count.selected} selecionados de ${count.eligible} elegíveis`;
+    $("api-registration-selection-count").textContent=`${count.selected} selecionados de ${count.eligible} prontos para aprovar/enviar`;
     root.querySelectorAll('input[data-selection-sku]').forEach(box=>{box.checked=Boolean(choices.get(box.dataset.selectionSku)?.select);});
   }
   $("api-registration-select-all").addEventListener("change",event=>{
@@ -155,6 +174,9 @@ function registrationSelectionCount(items, choices) {
     if(item.blockers.length)details.append(el("h4","Bloqueios"),list(item.blockers));
     details.append(el("p",item.write_gate||d.write_gate));
     if(item.needs_refresh)details.append(el("p","Prévia anterior à atualização: selecione este SKU e clique em Refazer prévia antes de aprovar.","prm-note"));
+    const before=item.previous_divergence;
+    if(before?.text)details.append(el("p",`Desde a prévia anterior mudou na loja: ${before.text}. Confira antes de aprovar novamente.`,"prm-status"));
+    else if(before?.format_only?.length)details.append(el("p",`Desde a prévia anterior: só diferenças de formato (${before.format_only.join(", ")}); nenhum valor mudou.`,"prm-note"));
     if(item.state==="review"&&!item.approval&&!item.needs_refresh){
       const box=el("div",null,"api-choices");box.append(check(item,"approve","Selecionar para aprovação"));
       if(!d.registration_scope&&img.main_image.replacement_available)box.append(check(item,"replace","Substituir a imagem principal atual (a atual vai para a galeria)"));
@@ -189,20 +211,34 @@ function registrationSelectionCount(items, choices) {
     const open=new Set([...root.querySelectorAll(".api-dry-run[open]")].map(d=>d.dataset.sku));
     $("api-registration-items").replaceChildren();
     const count=state=>data.items.filter(i=>i.state===state).length;
-    const terminal=data.items.filter(i=>!["preview_queued","preview_running","queued","running","rollback_queued","rollback_running"].includes(i.state)).length;
-    $("api-registration-progress").value=data.items.length?100*terminal/data.items.length:0;
-    $("api-registration-summary").textContent=`Total: ${data.items.length} · Prontos: ${count("review")} · Verificados: ${count("done")} · Escolher principal: ${count("awaiting_main")} · Sem alteração: ${count("nothing")} · Bloqueados: ${count("blocked")} · Erros: ${count("error")} · Incertos: ${count("uncertain")}`;
-    $("api-registration-confirm").disabled=!data.can_confirm;
+    const s=data.summary;
+    if(s){
+      $("api-registration-progress").value=s.processed_percent;
+      $("api-registration-summary").textContent=`Total: ${s.total} · Concluídos: ${s.progress_percent}% · Processados: ${s.processed_percent}%`;
+      renderDashboard(data);
+    }else{
+      const terminal=data.items.filter(i=>!["preview_queued","preview_running","queued","running","rollback_queued","rollback_running"].includes(i.state)).length;
+      $("api-registration-progress").value=data.items.length?100*terminal/data.items.length:0;
+      $("api-registration-summary").textContent=`Total: ${data.items.length} · Prontos: ${count("review")} · Verificados: ${count("done")} · Erros: ${count("error")} · Incertos: ${count("uncertain")}`;
+    }
+    // Writes switched off on the server: say so up front; never let a send be queued just to fail later.
+    const writesOff=data.writes_enabled===false;
+    $("api-registration-writes").hidden=!writesOff;$("api-registration-writes").textContent=data.writes_message||"";
+    $("api-registration-confirm").disabled=!data.can_confirm||writesOff;
+    $("api-registration-confirm").title=writesOff?"Gravação nas lojas desligada no servidor":"";
     $("api-registration-approve").disabled=!data.items.some(i=>i.state==="review"&&!i.approval&&!i.needs_refresh);
     $("api-registration-restore").disabled=!data.items.some(i=>i.can_rollback);
-    data.items.forEach(item=>{
+    const visible=registrationFilter(data.items,filters);
+    $("api-registration-filter-count").textContent=`${visible.length} de ${data.items.length} itens`;
+    $("api-registration-more").hidden=visible.length<=limit;
+    visible.slice(0,limit).forEach(item=>{
       const tr=document.createElement("tr");
       const pick=el("td");pick.append(check(item,"select","Selecionar "+item.sku));tr.append(pick);
       const [statusLabel,statusTone]=registrationStatus(item);
       [item.sku,null,
        `${item.existing_images??"—"} imagens / ${item.existing_documents??"—"} documentos`,
        item.files.map(f=>`${f.name} (${size(f.bytes)}) ${f.label}`).join(" · "),
-       [item.error,...item.warnings].filter(Boolean).join(" · ")].forEach((text,n)=>{
+       [item.error,registrationFailureText(item),...item.warnings].filter(Boolean).join(" · ")].forEach((text,n)=>{
         const td=document.createElement("td");
         if(n===1)td.append(el("span",statusLabel,"prm-badge "+statusTone));else td.textContent=text;
         tr.append(td);
@@ -219,6 +255,36 @@ function registrationSelectionCount(items, choices) {
     });
     updateSelection();
   }
+  function renderDashboard(data){
+    const s=data.summary,box=$("api-registration-counters");
+    $("api-registration-dashboard").hidden=false;$("api-registration-filters").hidden=false;
+    $("api-registration-paused").hidden=!data.paused;
+    $("api-registration-pause").disabled=Boolean(data.paused);
+    box.replaceChildren();
+    const tile=(key,label,value,tone)=>{
+      const b=el("button",null,"prm-kpi "+(Number.parseFloat(value)&&tone?tone:""));b.type="button";
+      b.append(el("span",label),el("strong",String(value)),el("small",key?(filters.category===key?"filtro ativo":"filtrar"):"\u00a0"));
+      if(key)b.addEventListener("click",()=>{filters.category=filters.category===key?"":key;limit=100;render(current);});
+      box.append(b);
+    };
+    tile("","Total",s.total,"");
+    REGISTRATION_COUNTERS.forEach(([key,tone])=>{if(s.counts[key]||REGISTRATION_ALWAYS.includes(key))tile(key,s.labels[key],s.counts[key],tone);});
+    tile("","Progresso",`${s.progress_percent}%`,"");
+    $("api-registration-files").textContent=`Arquivos recebidos no PRM: ${s.files_in_prm} · Arquivos já vinculados na loja: ${s.files_published}. Arquivo no PRM ainda não significa arquivo publicado no WooCommerce.`;
+    const status=$("api-registration-filter-status"),error=$("api-registration-filter-error");
+    const options=(select,all,entries,value)=>{select.replaceChildren(Object.assign(el("option",all),{value:""}));
+      entries.forEach(([v,t])=>select.append(Object.assign(el("option",t),{value:v})));select.value=value;};
+    options(status,"Todos",Object.entries(s.labels).filter(([k])=>s.counts[k]).map(([k,t])=>[k,`${t} (${s.counts[k]})`]),filters.category);
+    options(error,"Todas",s.errors.map(e=>[e.message,`${e.message.length>90?e.message.slice(0,90)+"…":e.message} (${e.count})`]),filters.error);
+  }
+  $("api-registration-filter-status").addEventListener("change",e=>{filters.category=e.target.value;limit=100;if(current)render(current);});
+  $("api-registration-filter-error").addEventListener("change",e=>{filters.error=e.target.value;limit=100;if(current)render(current);});
+  $("api-registration-filter-sku").addEventListener("input",e=>{filters.sku=e.target.value;limit=100;if(current)render(current);});
+  $("api-registration-more").addEventListener("click",()=>{limit+=100;if(current)render(current);});
+  $("api-registration-select-filtered").addEventListener("click",()=>{
+    if(!current)return;registrationFilter(current.items,filters).forEach(i=>choices.set(i.sku,{...choices.get(i.sku),select:true}));updateSelection();
+    message("Itens filtrados selecionados. Cada ação usa apenas os selecionados que se aplicam a ela.");
+  });
   async function refresh() {
     if(selected)render(await request(`${api}/${selected}`));
     const data=await request(api);$("api-registration-history").replaceChildren();
@@ -276,5 +342,25 @@ function registrationSelectionCount(items, choices) {
   $("api-registration-restore").addEventListener("click",()=>sendSelected("restaurar"));
   $("api-registration-confirm").addEventListener("click",()=>sendSelected("confirmar"));
   $("api-registration-retry").addEventListener("click",()=>sendSelected("reprocessar"));
+  $("api-registration-revalidate").addEventListener("click",()=>{
+    if(!current)return;
+    const picked=registrationSelected(current.items,choices,"revalidar"),onlyChanged=filters.category==="bloqueados_alteracao";
+    const total=picked.length||current.items.filter(i=>REGISTRATION_REVALIDATE.includes(i.state)&&(!onlyChanged||i.category==="bloqueados_alteracao")).length;
+    if(!total){message("Nenhum produto com erro para revalidar.");return;}
+    post("revalidar",{skus:picked.length?picked:null,tipo:onlyChanged&&!picked.length?"protected_changed":null},{title:"Revalidar produtos com erro",
+      details:[["Produtos",total],["Origem",picked.length?"Selecionados":onlyChanged?"Todos bloqueados por alteração real":"Todos com erro"]],
+      warnings:["Nova prévia somente leitura; nada é enviado à loja.","Os arquivos já estão no PRM: não é preciso reenviar o lote.","A nova prévia precisa ser aprovada outra vez."],confirm:"Revalidar"});
+  });
+  $("api-registration-retry-transient").addEventListener("click",()=>{
+    if(!current)return;
+    const picked=registrationSelected(current.items,choices,"retentar");
+    const total=picked.length||current.items.filter(i=>i.category==="erros_temporarios"&&i.state==="error").length;
+    if(!total){message("Nenhuma falha temporária para retentar.");return;}
+    post("retentar",{skus:picked.length?picked:null,confirmado:true},{title:"Retentar falhas temporárias",details:[["Produtos",total]],
+      warnings:["Falhas na prévia voltam à consulta; falhas no envio voltam à fila com o mesmo Dry Run aprovado.","Antes de gravar, a loja é consultada de novo; campos protegidos alterados continuam bloqueando."],confirm:"Retentar",danger:true});
+  });
+  $("api-registration-resume").addEventListener("click",()=>post("continuar",{confirmado:true},{title:"Continuar lote pendente",
+    warnings:["Retoma a fila do lote. Itens interrompidos durante um envio são conferidos na loja antes de qualquer nova gravação.","Produtos já enviados com sucesso nunca são repetidos."],confirm:"Continuar",danger:true}));
+  $("api-registration-pause").addEventListener("click",()=>post("pausar",null,{title:"Pausar lote",warnings:["Os itens em andamento terminam; nenhum novo item é iniciado até Continuar lote."],confirm:"Pausar"}));
   async function poll(){try{if(!busy&&!document.hidden)await refresh();}catch(e){message(e.message);}setTimeout(poll,4000);}poll();
 })();

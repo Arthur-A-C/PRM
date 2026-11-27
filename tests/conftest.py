@@ -47,3 +47,12 @@ def _store_writes_enabled_for_mocks(monkeypatch):
     monkeypatch.setenv("PRM_REMOVAL_PRODUCTION_ALLOWED", "true")
     # Testes legados exercitam aprovação e execução pela mesma pessoa; os testes de quatro olhos religam a regra.
     monkeypatch.setenv("PRM_STORE_FOUR_EYES", "false")
+
+
+@pytest.fixture(autouse=True)
+def _store_waits_are_recorded_not_slept(monkeypatch):
+    """Retentativas e ritmo do Cadastro via API nunca dormem nos testes; as esperas pedidas ficam registradas."""
+    from app.services import store_resilience
+    waits = []
+    monkeypatch.setattr(store_resilience, "sleep", waits.append)
+    return waits

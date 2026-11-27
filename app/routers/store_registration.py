@@ -123,6 +123,47 @@ def retry(identifier:str,auth:CurrentAuth,body:Selection|None=None,csrf_token:An
     return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
 
 
+class Revalidation(BaseModel):
+    skus: list[str] | None = None
+    tipo: Literal["transient","protected_changed","uncertain","permanent"] | None = None
+
+
+@router.post("/{identifier}/revalidar")
+def revalidate(identifier:str,auth:CurrentAuth,body:Revalidation|None=None,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+    # New read-only Dry Run only for items with error/block (optionally of one failure kind); needs new approval.
+    require_manager(auth,csrf_token);authorized_settings(auth)
+    body=body or Revalidation()
+    jobs=Jobs()
+    execute(lambda:jobs.revalidate(identifier,auth.user.organization_id,auth.user.id,body.skus,body.tipo))
+    return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
+
+
+@router.post("/{identifier}/retentar")
+def retry_transient(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+    # Timeouts/network/429/5xx only. A send in doubt is never repeated here (see /continuar).
+    require_manager(auth,csrf_token);authorized_settings(auth)
+    jobs=Jobs()
+    execute(lambda:jobs.retry_transient(identifier,auth.user.organization_id,auth.user.id,body.skus,confirmed=body.confirmado))
+    return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
+
+
+@router.post("/{identifier}/pausar")
+def pause(identifier:str,auth:CurrentAuth,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+    require_manager(auth,csrf_token);authorized_settings(auth)
+    jobs=Jobs()
+    execute(lambda:jobs.pause(identifier,auth.user.organization_id,auth.user.id))
+    return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
+
+
+@router.post("/{identifier}/continuar")
+def resume(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+    # Unpause and reconcile interrupted sends: the worker reads the store before any new write.
+    require_manager(auth,csrf_token);authorized_settings(auth)
+    jobs=Jobs()
+    execute(lambda:jobs.resume(identifier,auth.user.organization_id,auth.user.id,confirmed=body.confirmado))
+    return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
+
+
 class Scope(BaseModel):
     escopo: dict[str,StrictBool]
     skus: list[str]|None=None
@@ -163,13 +204,16 @@ def restore(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[
 def report(identifier:str,auth:CurrentAuth):
     data=detail(identifier,auth)
     output=io.StringIO(newline="");writer=csv.writer(output)
-    writer.writerow(["sku","status","erro","produto_id","imagens_enviar","documentos_incluir","bloqueios","dry_run_aprovado"])
+    writer.writerow(["sku","status","categoria","erro","tipo_falha","campos_divergentes","tentativas","produto_id",
+                     "imagens_enviar","documentos_incluir","arquivos_vinculados_na_loja","bloqueios","dry_run_aprovado"])
     for i in data["items"]:
         dry=i["dry_run"] or {}
+        failure=i.get("failure") or {}
         images=[a["name"] for a in dry.get("images",{}).get("actions",[]) if a["action"]=="upload"]
         documents=[a["label"] for a in dry.get("documents",{}).get("actions",[]) if a["action"]=="add"]
-        row=[i["sku"],i["state"],i["error"],str(i["product_id"] or ""),", ".join(images),", ".join(documents),
-             " | ".join(i["blockers"]),"sim" if i["approval"] else "não"]
+        row=[i["sku"],i["state"],i.get("category_label",""),i["error"],failure.get("label",""),", ".join(failure.get("fields") or []),
+             str(i.get("attempts") or 0),str(i["product_id"] or ""),", ".join(images),", ".join(documents),
+             str(i.get("published_files") or 0)," | ".join(i["blockers"]),"sim" if i["approval"] else "não"]
         writer.writerow([("'"+v if v.startswith(("=","+","-","@","\t","\r")) else v) for v in row])
     return Response(output.getvalue().encode("utf-8-sig"),media_type="text/csv",
                     headers={"Content-Disposition":'attachment; filename="cadastro-api.csv"',"Cache-Control":"private, no-store"})
