@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% import "_brand_logos.html" as logos %}
+{% block body %}
+<main class="login-layout" id="conteudo">
+  {% include "_login_frame.html" %}
+  <section class="login-card" aria-labelledby="enroll-title">
+    <div class="brand-mark" aria-hidden="true">PRM</div>
+    <p class="eyebrow">Obrigatório para o seu cargo</p>
+    <h1 id="enroll-title">Configure o autenticador</h1>
+    {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+    {% if setup %}
+    <ol class="mfa-steps">
+      <li>Instale o Google Authenticator, Microsoft Authenticator ou outro aplicativo TOTP.</li>
+      <li>No aplicativo, escolha <strong>Adicionar conta → Ler QR Code</strong>.</li>
+    </ol>
+    <img class="mfa-qr" src="{{ setup.qr }}" width="200" height="200" alt="QR Code para cadastrar o PRM no aplicativo autenticador">
+    <details class="fine-print"><summary>Não consigo ler o QR Code</summary><p>Digite esta chave no aplicativo (tipo “baseada em tempo”):</p><p><code class="mfa-secret">{{ setup.secret }}</code></p></details>
+    <p class="fine-print">Este QR Code expira em poucos minutos. Não o compartilhe.</p>
+    {% else %}
+    <p>Seu cargo exige a autenticação em duas etapas. Tenha o aplicativo autenticador aberto no celular e gere o QR Code.</p>
+    {% endif %}
+    {% if setup or error %}
+    <form method="post" action="/login/configurar-2fa" class="stack">
+      <input type="hidden" name="form_token" value="{{ form_token }}">
+      <label for="code">Código de 6 dígitos mostrado no aplicativo</label>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="7" pattern="[0-9 ]{6,7}" placeholder="123456">
+      <button type="submit">Ativar e entrar</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/login/configurar-2fa/iniciar" class="stack">
+      <input type="hidden" name="form_token" value="{{ form_token }}">
+      <button type="submit"{% if setup or error %} class="button-secondary"{% endif %}>{% if setup or error %}Gerar novo QR Code{% else %}Gerar QR Code{% endif %}</button>
+    </form>
+    <p class="fine-print"><a href="/login">Cancelar</a></p>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='/js/ui.js') }}?v=20261008-2" defer></script>{% endblock %}

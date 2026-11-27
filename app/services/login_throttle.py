@@ -10,6 +10,9 @@ Regras, dentro da janela PRM_LOGIN_WINDOW_MINUTES (padrão 15 min). Só falhas c
      Um login correto NÃO zera esta regra (senão o atacante zeraria entrando na própria conta).
   3. conta, de qualquer IP: PRM_LOGIN_MAX_FAILURES_GLOBAL (50) falhas desde o último login correto (ataque distribuído).
      Valor alto de propósito: bloquear o dono exige um atacante com muitos IPs, e mesmo assim só por uma janela.
+  4. 2º fator: PRM_MFA_MAX_FAILURES (10) códigos errados da conta, de qualquer IP, na janela (força bruta no TOTP).
+Senha correta seguida de 2FA pendente fica registrada como success/stage='password' e NÃO zera as regras 1 e 3:
+só o login completo zera (senão quem tem a senha zeraria o limite a cada tentativa de código).
 O IP vem de request.client, que o uvicorn só troca pelo X-Forwarded-For quando a conexão chega do gateway confiável
 (FORWARDED_ALLOW_IPS); cabeçalhos enviados pelo cliente não alteram o IP considerado.
 """
@@ -21,7 +24,7 @@ import math
 import random
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -42,7 +45,8 @@ def client_ip(request) -> str | None:
 
 def _last_success(db: Session, email: str, since: datetime) -> datetime:
     last = db.scalar(select(func.max(LoginAttempt.attempted_at)).where(
-        LoginAttempt.email == email, LoginAttempt.outcome == "success", LoginAttempt.attempted_at > since))
+        LoginAttempt.email == email, LoginAttempt.outcome == "success", LoginAttempt.attempted_at > since,
+        or_(LoginAttempt.stage.is_(None), LoginAttempt.stage != "password")))
     return max(since, _utc(last)) if last else since
 
 
@@ -75,13 +79,23 @@ def retry_after(db: Session, settings: Settings, email: str, ip: str | None) -> 
     return math.ceil(wait) if wait > 0 else 0
 
 
-def record(db: Session, request, email: str, outcome: str, user_id=None) -> None:
+def mfa_retry_after(db: Session, settings: Settings, email: str) -> int:
+    """Limite específico do 2º fator: códigos errados da conta, de qualquer IP, dentro da janela."""
+    email = normalize_email(email)[:320]
+    now = datetime.now(timezone.utc)
+    window = timedelta(minutes=settings.login_window_minutes)
+    wait = _wait(db, (LoginAttempt.email == email, LoginAttempt.stage.in_(("totp", "recovery"))), now - window,
+                 settings.mfa_max_failures, window, now)
+    return math.ceil(wait) if wait > 0 else 0
+
+
+def record(db: Session, request, email: str, outcome: str, user_id=None, stage: str | None = None) -> None:
     """Grava a tentativa na sessão atual (quem chama faz o commit)."""
     agent = request.headers.get("user-agent", "")[:200] or None
     ip = client_ip(request)
     db.add(LoginAttempt(attempted_at=datetime.now(timezone.utc), email=normalize_email(email)[:320], ip=ip,
-                        user_agent=agent, outcome=outcome, user_id=user_id))
+                        user_agent=agent, outcome=outcome, user_id=user_id, stage=stage))
     if outcome != "success":
-        logger.warning("login %s email=%s ip=%s", outcome, normalize_email(email)[:320], ip)
+        logger.warning("login %s stage=%s email=%s ip=%s", outcome, stage or "password", normalize_email(email)[:320], ip)
     if random.random() < 0.01:  # limpeza ocasional, barata com o índice em attempted_at
         db.execute(delete(LoginAttempt).where(LoginAttempt.attempted_at < datetime.now(timezone.utc) - RETENTION))

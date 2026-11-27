@@ -1,0 +1,44 @@
+/* Central de Segurança, etapas de login com 2FA e diálogo de reautenticação. */
+.mfa-qr { display: block; width: 200px; height: 200px; margin: 1rem auto; padding: 8px; border-radius: 12px; background: #fff; }
+.mfa-secret { font-family: var(--cc-mono, ui-monospace, monospace); letter-spacing: .08em; word-break: break-all; user-select: all; }
+.mfa-steps { margin: .5rem 0 0 1.2rem; padding: 0; line-height: 1.5; }
+.mfa-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin: 1rem 0; padding: 0; list-style: none; }
+.mfa-codes code { display: block; padding: .45rem .6rem; border: 1px dashed var(--cc-line, #c8d0da); border-radius: 8px; text-align: center; font-size: 1rem; letter-spacing: .06em; user-select: all; }
+
+.sec-page { display: grid; gap: 1.25rem; }
+.sec-card { padding: 1.25rem 1.5rem; border: 1px solid var(--cc-line, #dde3ea); border-radius: var(--cc-radius, 12px); background: var(--cc-surface, #fff); }
+.sec-card h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+.sec-card-head { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-start; justify-content: space-between; margin-bottom: .5rem; }
+.sec-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.sec-inline-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }
+.sec-inline-form input { width: 9rem; }
+.sec-enroll, .sec-codes { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--cc-line, #dde3ea); }
+.sec-badge { display: inline-block; padding: .15rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 600; background: var(--cc-muted-bg, #eef1f5); color: var(--cc-ink, #1b2733); }
+.sec-badge[data-state="ok"] { background: #e3f4ea; color: #12643a; }
+.sec-badge[data-state="warn"] { background: #fff3d6; color: #7a4b00; }
+.sec-error { color: #b42318; }
+.sec-alert { margin: 0; padding: .75rem 1rem; border: 1px solid #f0c36d; border-radius: 10px; background: #fff8e6; color: #5c3b00; }
+.sec-notices { display: grid; gap: .5rem; justify-items: start; }
+.sec-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .75rem; }
+.sec-metric { padding: .75rem 1rem; border: 1px solid var(--cc-line, #dde3ea); border-radius: 10px; background: var(--cc-surface, #fff); }
+.sec-metric small { display: block; color: var(--cc-muted, #5b6b7b); }
+.sec-table-wrap { overflow-x: auto; }
+.sec-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.sec-table th, .sec-table td { padding: .5rem .6rem; border-bottom: 1px solid var(--cc-line, #e6eaef); text-align: left; vertical-align: top; }
+.sec-row-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.sec-events { margin: 0; padding: 0; list-style: none; display: grid; gap: .35rem; font-size: .9rem; }
+.sec-dialog { width: min(30rem, calc(100vw - 2rem)); padding: 1.5rem; border: 1px solid var(--cc-line, #dde3ea); border-radius: 14px; background: var(--cc-surface, #fff); color: var(--cc-ink, #1b2733); }
+.sec-dialog::backdrop { background: rgba(10, 18, 28, .55); }
+.sec-dialog h2 { margin-top: 0; }
+.sec-toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 1000; max-width: 26rem; margin: 0; padding: .75rem 1rem; border-radius: 10px; background: #12643a; color: #fff; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
+.sec-toast-error { background: #b42318; }
+.sidebar-security-link { display: block; margin: .25rem 0; font-size: .85rem; }
+
+:root[data-theme="dark"] .sec-badge[data-state="ok"] { background: #12382a; color: #8fe0b4; }
+:root[data-theme="dark"] .sec-badge[data-state="warn"] { background: #3d2f0c; color: #f4cf7a; }
+:root[data-theme="dark"] .sec-alert { background: #2f250c; border-color: #6b5214; color: #f4dfa8; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .sec-badge[data-state="ok"] { background: #12382a; color: #8fe0b4; }
+  :root:not([data-theme="light"]) .sec-badge[data-state="warn"] { background: #3d2f0c; color: #f4cf7a; }
+  :root:not([data-theme="light"]) .sec-alert { background: #2f250c; border-color: #6b5214; color: #f4dfa8; }
+}

@@ -15,6 +15,8 @@ from app.models.catalog import (
 )
 from app.models.comparison import Comparison, ComparisonItem
 from app.models.identity import Company, LoginAttempt, LoginSession, Organization, User
+from app.models.security import (AuthChallenge, RecoveryCode, SecurityEvent, SecurityPolicy, StoreWriteAuthorization,
+                                  UserMFA)
 from app.models.matching import CatalogMatch, CatalogMatchRun
 from app.models.refined_catalog import RefinedCatalogRun, RefinedCatalogItem, RefinedCatalogRaw
 from app.models.meetings import Meeting, TranscriptRevision, MeetingRun, MeetingAudio, Activity, ActivityAudit, ActivityAlert
@@ -45,6 +47,12 @@ __all__ = [
     "ImportRow",
     "LoginAttempt",
     "LoginSession",
+    "AuthChallenge",
+    "RecoveryCode",
+    "SecurityEvent",
+    "SecurityPolicy",
+    "StoreWriteAuthorization",
+    "UserMFA",
     "Offer",
     "OfferAttribute",
     "OfferEnrichment",

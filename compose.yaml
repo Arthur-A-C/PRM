@@ -48,6 +48,11 @@ x-environment: &environment
   # Remoção: quem aprova o Dry Run não pode executá-lo (false desliga a regra).
   PRM_STORE_FOUR_EYES: ${PRM_STORE_FOUR_EYES:-true}
 
+  # Central de Segurança (docs/SEGURANCA_2FA.md). A API e os workers de loja precisam do mesmo modo.
+  PRM_STORE_STRONG_AUTH: ${PRM_STORE_STRONG_AUTH:-audit}
+  PRM_STORE_AUTHORIZATION_HOURS: ${PRM_STORE_AUTHORIZATION_HOURS:-12}
+  PRM_SESSION_IDLE_MINUTES: ${PRM_SESSION_IDLE_MINUTES:-240}
+
 # Credenciais das lojas: só api, worker-registration e worker-removal recebem.
 x-store-credentials: &store-credentials
   CHOICE_WC_KEY: ${CHOICE_WC_KEY:-}
@@ -156,6 +161,11 @@ services:
       <<: [*environment, *store-credentials]
       # Só o gateway pode informar o IP/protocolo do cliente (X-Forwarded-*); necessário para HTTPS e limite de login.
       FORWARDED_ALLOW_IPS: ${PRM_GATEWAY_IP:-172.16.250.10}
+      # 2FA: só a API decifra segredos TOTP. A chave vem do Docker secret abaixo (arquivo fora do Git, da imagem e
+      # do banco; não aparece em `docker inspect`). Ver docs/SEGURANCA_2FA.md, "Backup e rotação das chaves".
+      PRM_MFA_ENABLED: ${PRM_MFA_ENABLED:-false}
+      PRM_MFA_PILOT_EMAILS: ${PRM_MFA_PILOT_EMAILS:-}
+      PRM_MFA_ENCRYPTION_KEYS_FILE: /run/secrets/prm_mfa_keys
       # IA de fornecedores e Radar (a API só informa disponibilidade/limites do buscador).
       PRM_SUPPLIER_AI_API_KEY: ${PRM_SUPPLIER_AI_API_KEY:-}
       PRM_SUPPLIER_AI_MODEL: ${PRM_SUPPLIER_AI_MODEL:-}
@@ -166,6 +176,7 @@ services:
       PRM_RADAR_BRAVE_API_KEY: ${PRM_RADAR_BRAVE_API_KEY:-}
       PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH: ${PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH:-8}
       PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT: ${PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT:-20}
+    secrets: [prm_mfa_keys]
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
       interval: 10s
@@ -246,6 +257,12 @@ networks:
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
 
+
+secrets:
+  # Chaves AES-256-GCM dos segredos TOTP ("id:base64url", a primeira cifra). Gerar/rotacionar com
+  # `python docker/mfa_keys.py` — o arquivo precisa existir mesmo com o 2FA desligado (Fase A).
+  prm_mfa_keys:
+    file: ${PRM_MFA_KEYS_FILE:-./secrets/prm_mfa_keys}
 
 volumes:
   postgres:

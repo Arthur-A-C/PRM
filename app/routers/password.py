@@ -15,7 +15,8 @@ from sqlalchemy import update
 from app.dependencies import AppSettings, DbSession
 from app.models import LoginSession
 from app.routers.pages import templates
-from app.services import login_throttle
+from app.services import login_throttle, mfa
+from app.services import security_center as center
 from app.services.auth import authenticate
 from app.services.security import hash_password, validate_new_password
 
@@ -50,6 +51,7 @@ def password_submit(
     current_password: str = Form(..., max_length=1024),
     new_password: str = Form(..., max_length=1024),
     confirm_password: str = Form(..., max_length=1024),
+    code: str = Form(default="", max_length=32),
 ):
     wait = login_throttle.retry_after(db, settings, email, login_throttle.client_ip(request))
     if wait:
@@ -62,6 +64,21 @@ def password_submit(
         login_throttle.record(db, request, email, "failure")
         db.commit()
         return _page(request, settings, error="E-mail ou senha atual inválidos.", status_code=401)
+    if mfa.is_enabled(db, user.id):
+        # Com 2FA ativo, só a senha não basta para trocá-la (nem para derrubar as sessões do dono da conta).
+        if login_throttle.mfa_retry_after(db, settings, user.email):
+            db.commit()
+            return _page(request, settings, error="Muitas tentativas sem sucesso. Tente mais tarde.", status_code=429)
+        method = center.verify_second_factor(db, settings, user.id, code)
+        if method is None:
+            login_throttle.record(db, request, email, "failure", user.id,
+                                  stage="recovery" if mfa.looks_like_recovery(code) else "totp")
+            db.commit()
+            return _page(request, settings, error="Informe um código válido do autenticador.", status_code=401)
+        if method == "recovery":
+            center.record(db, "mfa_recovery_used", organization_id=user.organization_id, actor_id=user.id,
+                          subject_id=user.id, request=request, notify=True,
+                          remaining=mfa.remaining_recovery_codes(db, user.id))
     error = None
     if new_password != confirm_password:
         error = "A confirmação não confere com a nova senha."
@@ -77,7 +94,11 @@ def password_submit(
     now = datetime.now(timezone.utc)
     user.password_hash = hash_password(new_password)
     db.execute(update(LoginSession).where(LoginSession.user_id == user.id, LoginSession.revoked_at.is_(None))
-               .values(revoked_at=now))
+               .values(revoked_at=now, revoked_reason="troca de senha"))
+    center.revoke_sessions(db, user.id, "troca de senha")  # também encerra desafios 2FA pendentes
+    center.revoke_store_authorizations(db, user.id, "troca de senha")
+    center.record(db, "sessions_revoked", organization_id=user.organization_id, actor_id=user.id, subject_id=user.id,
+                  request=request, notify=True, reason="troca de senha")
     login_throttle.record(db, request, email, "success", user.id)
     db.commit()
     audit.info("password_changed user=%s ip=%s sessions_revoked=all", user.id, login_throttle.client_ip(request))

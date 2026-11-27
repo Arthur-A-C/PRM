@@ -21,9 +21,9 @@ from app.repositories.catalog import (
     list_offers,
 )
 from app.repositories.comparisons import save_comparison
-from app.routers.auth import clear_auth_cookies, set_auth_cookies
+from app.routers.auth import clear_auth_cookies, open_session, set_auth_cookies, set_challenge_cookie
 from app.services.auth import authenticate, create_login_session, find_auth_context
-from app.services import login_throttle
+from app.services import login_flow, login_throttle
 from app.services.catalog_import import parse_decimal
 from app.services.refined_catalog_database import database_manifest, list_refined_items, current_items, current_comparison
 from app.services.current_analysis import summarize_current
@@ -50,6 +50,7 @@ NAV_ITEMS = (
     ("Planner", "/planner"),
     ("Meus alertas", "/alertas"),
     ("Gestão", "/gestao"),
+    ("Segurança", "/administracao/seguranca"),
     ("Importações e qualidade", "/importacoes"),
     ("Exportações", "/exportacoes"),
     ("Qualidade dos Catálogos", "/dados/qualidade-catalogos"),
@@ -57,7 +58,7 @@ NAV_ITEMS = (
 
 
 def require_page_auth(request: Request, db: DbSession, settings: AppSettings):
-    context = find_auth_context(db, request.cookies.get(settings.session_cookie_name))
+    context = find_auth_context(db, request.cookies.get(settings.session_cookie_name), settings)
     if context is None:
         return None
     return context
@@ -72,7 +73,7 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
     except DatabaseNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     with Session(engine) as db:
-        auth = find_auth_context(db, raw_token)
+        auth = find_auth_context(db, raw_token, settings)
         if auth is None:
             return RedirectResponse("/login", status_code=303)
         if title == "Comparador":
@@ -86,6 +87,8 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
                 raise HTTPException(403, "Detalhes internos de importação são restritos.")
         if title in {"Integrações WooCommerce", "Cadastro via API", "Publicação em Lote", "Resolução de Imagens", "Remoção de Arquivos", "Pauta Semanal"} and auth.user.role not in {"gestor", "desenvolvedor"}:
             raise HTTPException(403, "Somente gestores podem consultar integrações.")
+        if title == "Central de Segurança" and auth.user.role not in {"gestor", "desenvolvedor"}:
+            raise HTTPException(403, "Acesso restrito à administração.")
         companies = db.scalars(
             select(Company)
             .where(Company.organization_id == auth.user.organization_id, Company.active.is_(True))
@@ -283,14 +286,19 @@ def login_submit(
             {"title": "Entrar", "error": "E-mail ou senha inválidos."},
             status_code=401,
         )
-    login_throttle.record(db, request, email, "success", user.id)
     if settings.enforce_password_policy_on_login and len(password) < settings.password_min_length:
+        login_throttle.record(db, request, email, "success", user.id)
         db.commit()  # senha correta, mas fora da política: troca obrigatória antes de abrir sessão
         return RedirectResponse("/conta/senha?motivo=politica", status_code=303)
-    created = create_login_session(db, user, settings)
+    outcome = login_flow.after_password(db, settings, request, user, email)
     db.commit()
+    if outcome.kind in ("totp", "enroll"):
+        response = RedirectResponse("/login/verificacao" if outcome.kind == "totp" else "/login/configurar-2fa",
+                                    status_code=303)
+        set_challenge_cookie(response, outcome.challenge, outcome.kind, settings)
+        return response
     response = RedirectResponse("/", status_code=303)
-    set_auth_cookies(response, created.raw_token, created.raw_csrf, settings)
+    open_session(response, outcome.created, settings)
     return response
 
 
@@ -394,6 +402,8 @@ def feature_page(page: str, request: Request, settings: AppSettings):
     route_titles["digitalizacao/remocao-arquivos"] = "Remoção de Arquivos"
     route_titles["reunioes/pauta-semanal"] = "Pauta Semanal"
     route_titles["comparador/catalogos"] = "Comparador de catálogos"
+    route_titles["administracao/seguranca"] = "Central de Segurança"
+    route_titles["meu-perfil/seguranca"] = "Minha segurança"
     if page not in route_titles:
         raise HTTPException(status_code=404, detail="Página não encontrada.")
     return render_shell(request, settings, route_titles[page])

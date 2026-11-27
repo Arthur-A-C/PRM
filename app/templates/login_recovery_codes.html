@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "_brand_logos.html" as logos %}
+{% block body %}
+<main class="login-layout" id="conteudo">
+  {% include "_login_frame.html" %}
+  <section class="login-card" aria-labelledby="codes-title">
+    <div class="brand-mark" aria-hidden="true">PRM</div>
+    <p class="eyebrow">2FA ativado</p>
+    <h1 id="codes-title">Guarde seus códigos de recuperação</h1>
+    <p class="muted">Use um destes códigos se perder o celular. Cada um vale <strong>uma única vez</strong>. Eles <strong>não serão mostrados de novo</strong>: anote em local seguro (gerenciador de senhas ou papel guardado).</p>
+    <ul class="mfa-codes" aria-label="Códigos de recuperação">{% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+    <a class="button" href="/">Guardei os códigos — continuar</a>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='/js/ui.js') }}?v=20261008-2" defer></script>{% endblock %}

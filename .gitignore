@@ -50,3 +50,5 @@ data/fotos/
 
 # Scripts SQL do Docker não têm segredos (senha vem do ambiente).
 !docker/*.sql
+# Docker secrets locais (chaves do 2FA etc.): nunca no Git
+secrets/

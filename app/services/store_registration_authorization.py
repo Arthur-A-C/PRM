@@ -56,11 +56,38 @@ def check_identity(actor, org, company, approver, *, session_factory=None):
         access.check_approval(db, actor, org, company, approver, "execute")
 
 
-def confirmation(record, sku, plan, actor, action):
-    return {"version": VERSION, "confirmed": True, "by": str(actor), "at": time.time(), "action": action,
+def confirmation(record, sku, plan, actor, action, strong=None):
+    data = {"version": VERSION, "confirmed": True, "by": str(actor), "at": time.time(), "action": action,
             "org": record["org"], "company": record["company"], "origin": record["origin"], "sku": sku,
             "product_id": plan["product_id"], "dry_run_sha256": plan["dry_run"]["dry_run_sha256"],
             "approval": plan["approval"]}
+    if strong:
+        # ID da autorização reforçada (Central de Segurança); conferida pelo worker no banco antes de gravar.
+        data["strong_auth"] = str(strong)
+    return data
+
+
+def check_strong(request, job, action, session_factory=None):
+    """Autenticação reforçada: a confirmação precisa apontar para uma autorização válida, do mesmo usuário,
+    do mesmo lote e finalidade (PRM_STORE_STRONG_AUTH=enforce). Em 'audit' só registra; em 'off' não faz nada."""
+    from app.config import get_settings
+    from app.services import security_center
+    settings = get_settings()
+    if settings.store_strong_auth == "off":
+        return
+    purposes = ("store_publish",) if action == "publish" else ("store_rollback",)
+
+    def check():
+        with (session_factory or access.session)() as db:
+            security_center.check_store_authorization(db, settings, request.get("strong_auth"), actor=request.get("by"),
+                                                      organization_id=job["org"], purposes=purposes, scope=job["batch"])
+    if settings.store_strong_auth == "enforce":
+        check()  # falha fechada: sem banco ou sem autorização válida, nada é gravado
+        return
+    try:  # auditoria: nunca interrompe o envio
+        check()
+    except Exception as exc:  # noqa: BLE001
+        security_center.audit_log.warning("store strong auth (audit) unavailable: %s", type(exc).__name__)
 
 
 def recheck(jobs, job, plan, action, session_factory=None):
@@ -75,4 +102,8 @@ def recheck(jobs, job, plan, action, session_factory=None):
     if not row or row["state"] != running or row["token"] != job["token"] or json.loads(row["plan"]) != plan:
         raise ValueError("Operação da fila alterada ou interrompida; nada enviado.")
     check_identity(request["by"], job["org"], job["company"], plan["approval"]["by"], session_factory=session_factory)
+    try:
+        check_strong(request, job, action, session_factory)
+    except PermissionError as exc:
+        raise access.PermissionDenied(str(exc)) from None
     jobs.audit(job["batch"], job["sku"], request["by"], "file_role_verified", {"action": action, "policy": VERSION})

@@ -40,24 +40,43 @@ def authenticate(db: Session, email: str, password: str) -> User | None:
     return user
 
 
-def create_login_session(db: Session, user: User, settings: Settings) -> CreatedSession:
+def create_login_session(db: Session, user: User, settings: Settings, *, request=None,
+                         mfa_verified: bool = False) -> CreatedSession:
+    """Sessão completa, sempre com token novo (sem fixação de sessão). Só é criada depois de todas as etapas."""
     raw_token = new_secret()
     raw_csrf = new_secret()
+    now = datetime.now(timezone.utc)
     login_session = LoginSession(
         user_id=user.id,
         token_hash=hash_secret(raw_token),
         csrf_hash=hash_secret(raw_csrf),
-        expires_at=datetime.now(timezone.utc)
-        + timedelta(hours=settings.session_ttl_hours),
+        expires_at=now + timedelta(hours=settings.session_ttl_hours),
+        last_seen_at=now,
+        ip=request.client.host[:64] if request is not None and request.client else None,
+        user_agent=(request.headers.get("user-agent", "")[:200] or None) if request is not None else None,
+        mfa_verified=mfa_verified,
+        # O login acabou de conferir a senha (e o 2º fator, quando houver): vale como reautenticação recente.
+        reauth_at=now,
+        reauth_mfa=mfa_verified,
     )
     db.add(login_session)
     db.flush()
     return CreatedSession(user, login_session, raw_token, raw_csrf)
 
 
-def find_auth_context(db: Session, raw_token: str | None) -> AuthContext | None:
+TOUCH_EVERY = timedelta(seconds=60)
+
+
+def _utc(value):
+    return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def find_auth_context(db: Session, raw_token: str | None, settings: Settings | None = None) -> AuthContext | None:
     if not raw_token:
         return None
+    if settings is None:
+        from app.config import get_settings
+        settings = get_settings()
     now = datetime.now(timezone.utc)
     row = db.execute(
         select(User, LoginSession)
@@ -69,5 +88,17 @@ def find_auth_context(db: Session, raw_token: str | None) -> AuthContext | None:
             User.active.is_(True),
         )
     ).one_or_none()
-    return AuthContext(*row) if row else None
+    if not row:
+        return None
+    user, login_session = row
+    seen = _utc(login_session.last_seen_at or login_session.created_at)
+    if settings.session_idle_minutes and seen and seen < now - timedelta(minutes=settings.session_idle_minutes):
+        # Inatividade: encerra no servidor (não basta o cookie expirar).
+        login_session.revoked_at, login_session.revoked_reason = now, "inatividade"
+        db.commit()
+        return None
+    if seen is None or now - seen > TOUCH_EVERY:
+        login_session.last_seen_at = now
+        db.commit()
+    return AuthContext(user, login_session)
 

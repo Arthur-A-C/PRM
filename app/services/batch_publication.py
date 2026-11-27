@@ -215,10 +215,13 @@ class Pipelines:
             return self.jobs.approve(store_batch, org, owner, ready, [s for s in replace_main if s in ready])
         return self.each(identifier, org, owner, skus, action)
 
-    def publish(self, identifier, org, owner, skus=None, *, confirmed=False):
-        """Same files-only queue: explicit confirmation and current PRM role, never grants."""
+    def publish(self, identifier, org, owner, skus=None, *, confirmed=False, strong=None):
+        """Same files-only queue: explicit confirmation and current PRM role, never grants.
+        strong(store_batch, selection) devolve a autorização reforçada de cada lote de loja (Central de Segurança)."""
         return self.each(identifier, org, owner, skus,
-                         lambda store_batch, selection: self.jobs.confirm(store_batch, org, owner, self.store_settings, selection, confirmed=confirmed))
+                         lambda store_batch, selection: self.jobs.confirm(
+                             store_batch, org, owner, self.store_settings, selection, confirmed=confirmed,
+                             strong=strong(store_batch, selection) if strong and confirmed else None))
 
     def resume(self, identifier, org, owner):
         """Re-runs Dry Run for errors and 'Aguardando cadastro por CSV'. Uploads already done are reused by identity."""

@@ -1,7 +1,7 @@
 import csv
 import io
 from typing import Annotated, Literal
-from fastapi import APIRouter, UploadFile, File, Form, Header, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form, Header, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, StrictBool
 import json
@@ -11,6 +11,7 @@ from app.routers.local_uploads import batch_source, consume
 from app.routers.registration import require_manager as _require_manager
 from app.routers.store_integrations import authorized_settings as _authorized_settings
 from app.services import store_removal_production as access
+from app.services import security_center
 from app.services.store_registration_jobs import Jobs, parse_skus
 from app.services.store_registration_plan import normalize_scope
 
@@ -31,6 +32,17 @@ def require_manager(auth, csrf_token):
 class Selection(BaseModel):
     skus: list[str] | None = None
     confirmado: StrictBool = False
+
+
+def owned(jobs, identifier, auth):
+    with jobs.db() as db:
+        jobs.access(db, identifier, auth.user.organization_id, auth.user.id)
+
+
+def strong(auth, app_settings, request, purpose, identifier, skus):
+    """Autenticação reforçada recente antes de enfileirar escrita na loja (PRM_STORE_STRONG_AUTH)."""
+    return security_center.store_authorization_session(auth, app_settings, purpose=purpose, scope=identifier,
+                                                       items=skus or (), request=request)
 
 
 def execute(action):
@@ -92,11 +104,14 @@ def detail(identifier:str,auth:CurrentAuth):
 
 
 @router.post("/{identifier}/confirmar")
-def confirm(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+def confirm(identifier:str,auth:CurrentAuth,body:Selection,request:Request,app_settings:AppSettings,
+            csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
     require_manager(auth,csrf_token);settings=authorized_settings(auth)
     jobs=Jobs()
     if not body.skus: raise HTTPException(422,"Selecione pelo menos um SKU para enviar.")
-    execute(lambda:jobs.confirm(identifier,auth.user.organization_id,auth.user.id,settings,body.skus,confirmed=body.confirmado))
+    execute(lambda:owned(jobs,identifier,auth))  # lote existe e é desta pessoa
+    granted=strong(auth,app_settings,request,"store_publish",identifier,body.skus) if body.confirmado else None
+    execute(lambda:jobs.confirm(identifier,auth.user.organization_id,auth.user.id,settings,body.skus,confirmed=body.confirmado,strong=granted))
     return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
 
 
@@ -139,11 +154,14 @@ def revalidate(identifier:str,auth:CurrentAuth,body:Revalidation|None=None,csrf_
 
 
 @router.post("/{identifier}/retentar")
-def retry_transient(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+def retry_transient(identifier:str,auth:CurrentAuth,body:Selection,request:Request,app_settings:AppSettings,
+                    csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
     # Timeouts/network/429/5xx only. A send in doubt is never repeated here (see /continuar).
     require_manager(auth,csrf_token);authorized_settings(auth)
     jobs=Jobs()
-    execute(lambda:jobs.retry_transient(identifier,auth.user.organization_id,auth.user.id,body.skus,confirmed=body.confirmado))
+    execute(lambda:owned(jobs,identifier,auth))
+    granted=strong(auth,app_settings,request,"store_publish",identifier,body.skus) if body.confirmado else None
+    execute(lambda:jobs.retry_transient(identifier,auth.user.organization_id,auth.user.id,body.skus,confirmed=body.confirmado,strong=granted))
     return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
 
 
@@ -156,11 +174,14 @@ def pause(identifier:str,auth:CurrentAuth,csrf_token:Annotated[str|None,Header(a
 
 
 @router.post("/{identifier}/continuar")
-def resume(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+def resume(identifier:str,auth:CurrentAuth,body:Selection,request:Request,app_settings:AppSettings,
+           csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
     # Unpause and reconcile interrupted sends: the worker reads the store before any new write.
     require_manager(auth,csrf_token);authorized_settings(auth)
     jobs=Jobs()
-    execute(lambda:jobs.resume(identifier,auth.user.organization_id,auth.user.id,confirmed=body.confirmado))
+    execute(lambda:owned(jobs,identifier,auth))
+    granted=strong(auth,app_settings,request,"store_publish",identifier,body.skus) if body.confirmado else None
+    execute(lambda:jobs.resume(identifier,auth.user.organization_id,auth.user.id,confirmed=body.confirmado,strong=granted))
     return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
 
 
@@ -193,10 +214,13 @@ def choose_main(identifier:str,auth:CurrentAuth,body:MainChoice,csrf_token:Annot
 
 
 @router.post("/{identifier}/restaurar")
-def restore(identifier:str,auth:CurrentAuth,body:Selection,csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
+def restore(identifier:str,auth:CurrentAuth,body:Selection,request:Request,app_settings:AppSettings,
+            csrf_token:Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
     require_manager(auth,csrf_token)
     jobs=Jobs()
-    execute(lambda:jobs.request_rollback(identifier,auth.user.organization_id,auth.user.id,body.skus,confirmed=body.confirmado))
+    execute(lambda:owned(jobs,identifier,auth))
+    granted=strong(auth,app_settings,request,"store_rollback",identifier,body.skus) if body.confirmado and body.skus else None
+    execute(lambda:jobs.request_rollback(identifier,auth.user.organization_id,auth.user.id,body.skus,confirmed=body.confirmado,strong=granted))
     return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
 
 

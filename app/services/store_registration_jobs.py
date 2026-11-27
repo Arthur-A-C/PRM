@@ -381,7 +381,7 @@ class Jobs:
             if not approved_skus: raise ValueError("Nenhum Dry Run pronto para aprovação.")
             return approved_skus
 
-    def confirm(self, identifier, org, owner, settings, skus=None, *, confirmed=False, session_factory=None):
+    def confirm(self, identifier, org, owner, settings, skus=None, *, confirmed=False, session_factory=None, strong=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             batch=dict(self.access(db,identifier,org,owner))
@@ -398,12 +398,12 @@ class Jobs:
                 plan=json.loads(row["plan"])
                 authorization.validate(batch,row["sku"],plan)
                 authorization.check_identity(owner,org,batch["company"],plan["approval"]["by"],session_factory=session_factory)
-                plan["execution"]=authorization.confirmation(batch,row["sku"],plan,owner,"publish")
+                plan["execution"]=authorization.confirmation(batch,row["sku"],plan,owner,"publish",strong=strong)
                 db.execute("UPDATE jobs SET state='queued',plan=?,error='' WHERE batch=? AND sku=?",
                            (json.dumps(plan),identifier,row["sku"]))
                 self.audit(identifier,row["sku"],owner,"queued",{"authorization":authorization.VERSION,"dry_run_sha256":plan["dry_run"]["dry_run_sha256"]},db)
 
-    def request_rollback(self, identifier, org, owner, skus, *, confirmed=False, session_factory=None):
+    def request_rollback(self, identifier, org, owner, skus, *, confirmed=False, session_factory=None, strong=None):
         if not confirmed or not skus: raise ValueError("Selecione o SKU e confirme a restauração.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -420,7 +420,7 @@ class Jobs:
                 entry=db.execute("SELECT value FROM journal WHERE scope=? AND key=?", (scope,key)).fetchone()
                 if not entry or not json.loads(entry[0]).get("rollback"):
                     raise ValueError("Não há publicação registrada para recuperar.")
-                plan["rollback_request"]=authorization.confirmation(batch,row["sku"],plan,owner,"rollback")
+                plan["rollback_request"]=authorization.confirmation(batch,row["sku"],plan,owner,"rollback",strong=strong)
                 db.execute("UPDATE jobs SET state='rollback_queued',plan=?,error='' WHERE batch=? AND sku=?",
                            (json.dumps(plan),identifier,row["sku"]))
                 self.audit(identifier,row["sku"],owner,"rollback_queued",{"authorization":authorization.VERSION},db)
@@ -476,19 +476,21 @@ class Jobs:
             if not done: raise ValueError("Nenhum produto com erro apto a nova prévia.")
             return done
 
-    def _requeue_publish(self, db, batch, identifier, owner, row, plan, event, session_factory=None):
+    def _requeue_publish(self, db, batch, identifier, owner, row, plan, event, session_factory=None, strong=None):
         """Back to the send queue with the SAME approved Dry Run and a fresh confirmation by this user.
         The worker re-checks role, approval, files, store state and journal before any write."""
         require_writes()
         authorization.validate(batch,row["sku"],plan)
         authorization.check_identity(owner,batch["org"],batch["company"],plan["approval"]["by"],session_factory=session_factory)
-        plan["execution"]=authorization.confirmation(batch,row["sku"],plan,owner,"publish")
+        # Nova autorização reforçada, se houver; senão mantém a da confirmação anterior (o worker confere validade).
+        strong=strong or (plan.get("execution") or {}).get("strong_auth")
+        plan["execution"]=authorization.confirmation(batch,row["sku"],plan,owner,"publish",strong=strong)
         plan.pop("failure",None)
         db.execute("UPDATE jobs SET state='queued',plan=?,error='',attempts=0,retry_at=0 WHERE batch=? AND sku=?",
                    (json.dumps(plan),identifier,row["sku"]))
         self.audit(identifier,row["sku"],owner,event,{"authorization":authorization.VERSION,"dry_run_sha256":plan["dry_run"]["dry_run_sha256"]},db)
 
-    def retry_transient(self, identifier, org, owner, skus=None, *, confirmed=False, session_factory=None):
+    def retry_transient(self, identifier, org, owner, skus=None, *, confirmed=False, session_factory=None, strong=None):
         """Retentar falhas temporárias (timeout, rede, 429, 5xx). Falha na prévia → nova consulta;
         falha no envio antes de qualquer gravação → mesmo Dry Run aprovado volta à fila (confirmação explícita)."""
         if not confirmed: raise ValueError("Confirme explicitamente a nova tentativa.")
@@ -504,7 +506,7 @@ class Jobs:
                     if self._sending(db,batch,row["sku"]): continue  # write in doubt: use Continuar lote
                     if not store_write_gate.enabled("publish"):
                         held+=1; continue  # never queued while writes are off (reported below)
-                    self._requeue_publish(db,batch,identifier,owner,row,plan,"transient_retry_queued",session_factory)
+                    self._requeue_publish(db,batch,identifier,owner,row,plan,"transient_retry_queued",session_factory,strong)
                 else:
                     fresh={"input":plan.get("input",{}),**({"previous":plan["previous"]} if plan.get("previous") else {})}
                     db.execute("UPDATE jobs SET state='preview_queued',plan=?,error='',attempts=0,retry_at=0 WHERE batch=? AND sku=?",
@@ -525,7 +527,7 @@ class Jobs:
             db.execute("INSERT OR REPLACE INTO batch_control(batch,paused) VALUES(?,1)",(identifier,))
             self.audit(identifier,"*",owner,"batch_paused",{},db)
 
-    def resume(self, identifier, org, owner, *, confirmed=False, session_factory=None):
+    def resume(self, identifier, org, owner, *, confirmed=False, session_factory=None, strong=None):
         """Continuar lote pendente: despausa e reconcilia itens interrompidos consultando a loja antes de escrever.
         Itens 'incertos' de envio voltam à fila com o mesmo Dry Run aprovado; o worker relê o produto e a
         biblioteca de mídia: o que já foi aplicado é marcado como concluído e nunca reenviado."""
@@ -542,7 +544,7 @@ class Jobs:
             for row in uncertain:
                 plan=json.loads(row["plan"])
                 try:
-                    self._requeue_publish(db,batch,identifier,owner,row,plan,"reconcile_queued",session_factory)
+                    self._requeue_publish(db,batch,identifier,owner,row,plan,"reconcile_queued",session_factory,strong)
                 except ValueError as exc:
                     db.execute("UPDATE jobs SET error=? WHERE batch=? AND sku=?",(str(exc)[:290],identifier,row["sku"]))
                     continue

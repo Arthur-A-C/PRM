@@ -537,7 +537,8 @@ class Removals:
                         {"policy": "role-v1", "action": action, "self_approved": self_approved,
                          "approver": plan_["approval"]["by"], "dry_run_sha256": plan_["dry_run"]["dry_run_sha256"]}, db)
 
-    def confirm(self, identifier, org, user, settings, skus=None, *, companies=(), confirmed=False, authorization_session=None):
+    def confirm(self, identifier, org, user, settings, skus=None, *, companies=(), confirmed=False, authorization_session=None,
+                strong=None):
         """Persist explicit confirmation and its exact scope; no external authorization is issued."""
         if not confirmed:
             raise ValueError("Confirme a execução antes de continuar.")
@@ -554,13 +555,14 @@ class Removals:
             for row in rows:
                 plan_ = json.loads(row["plan"])
                 self.authorize_item(db, record, row, plan_, user, "execute", authorization_session)
-                plan_["execution"] = operation_request(record, row["sku"], plan_, user)
+                plan_["execution"] = operation_request(record, row["sku"], plan_, user, strong)
                 db.execute("UPDATE removal_items SET state='queued',plan=? WHERE batch=? AND sku=?",
                            (json.dumps(plan_), identifier, row["sku"]))
                 self.jobs.audit(identifier, row["sku"], user, "queued", {"mode": record["mode"], "authorization": "role-v1"}, db)
             return [r["sku"] for r in rows]
 
-    def request_restore(self, identifier, org, user, skus=None, *, companies=(), confirmed=False, authorization_session=None):
+    def request_restore(self, identifier, org, user, skus=None, *, companies=(), confirmed=False, authorization_session=None,
+                        strong=None):
         if not confirmed:
             raise ValueError("Confirme a restauração antes de continuar.")
         with self.jobs.db() as db:
@@ -574,7 +576,7 @@ class Removals:
             for row in rows:
                 plan_ = json.loads(row["plan"])
                 self.authorize_item(db, record, row, plan_, user, "restore", authorization_session)
-                plan_["restore_request"] = operation_request(record, row["sku"], plan_, user)
+                plan_["restore_request"] = operation_request(record, row["sku"], plan_, user, strong)
                 db.execute("UPDATE removal_items SET state='restore_queued',error='',plan=? WHERE batch=? AND sku=?",
                            (json.dumps(plan_), identifier, row["sku"]))
                 self.jobs.audit(identifier, row["sku"], user, "restore_queued", {"authorization": "role-v1"}, db)
@@ -690,11 +692,14 @@ def validate_plan(record, sku, item_plan):
         raise Blocked("SKU, produto ou modo diferente do Dry Run; nada alterado.")
 
 
-def operation_request(record, sku, item_plan, user):
-    return {"by": str(user), "at": time.time(), "confirmed": True, "authorization": "role-v1",
+def operation_request(record, sku, item_plan, user, strong=None):
+    data = {"by": str(user), "at": time.time(), "confirmed": True, "authorization": "role-v1",
             "env": "production", "org": record["org"], "company": record["company"], "origin": record["origin"],
             "sku": sku, "product_id": item_plan["product_id"], "approver": item_plan["approval"]["by"],
             "dry_run_sha256": item_plan["dry_run"]["dry_run_sha256"]}
+    if strong:
+        data["strong_auth"] = str(strong)  # autorização reforçada (Central de Segurança), conferida antes de gravar
+    return data
 
 
 def role_recheck(jobs, job, item_plan, action, session_factory):
@@ -717,6 +722,19 @@ def role_recheck(jobs, job, item_plan, action, session_factory):
                                                        request["approver"], action)
         except (production.PermissionDenied, ValueError) as exc:
             raise Blocked(str(exc)) from None
+        from app.config import get_settings
+        from app.services import security_center
+        settings = get_settings()
+        try:
+            security_center.check_store_authorization(
+                session, settings, request.get("strong_auth"), actor=request["by"], organization_id=job["org"],
+                purposes=("store_removal",) if action == "execute" else ("store_restore",), scope=job["batch"])
+        except security_center.StoreAuthorizationRefused as exc:
+            raise Blocked(str(exc)) from None
+        except Exception as exc:  # noqa: BLE001 - em auditoria nunca interrompe; em enforce falha fechada
+            if settings.store_strong_auth == "enforce":
+                raise Blocked("Não foi possível conferir a autorização reforçada; nada enviado.") from None
+            security_center.audit_log.warning("store strong auth (audit) unavailable: %s", type(exc).__name__)
     jobs.audit(job["batch"], job["sku"], request["by"], "role_verified",
                {"policy": "role-v1", "action": action, "self_approved": self_approved})
 

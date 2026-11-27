@@ -1,5 +1,9 @@
 alembic==1.20.0
 argon2-cffi==25.1.0
+# Central de Segurança / 2FA: TOTP (RFC 6238), QR Code (SVG, sem rede) e AES-GCM para os segredos em repouso.
+pyotp==2.9.0
+qrcode==8.2
+cryptography==46.0.3
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1

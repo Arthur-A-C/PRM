@@ -3,7 +3,7 @@ import os
 from typing import Annotated, Literal
 
 from dotenv import dotenv_values
-from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, StrictBool
 from starlette.concurrency import run_in_threadpool
@@ -12,6 +12,7 @@ from app.dependencies import AppSettings, CurrentAuth
 from app.routers.local_uploads import batch_source, consume
 from app.routers.registration import require_manager
 from app.routers.store_integrations import authorized_settings
+from app.services import security_center
 from app.services.batch_publication import Pipelines
 from app.services.datasheet_batches import PROJECT
 
@@ -113,10 +114,16 @@ def approve(identifier: str, auth: CurrentAuth, settings: AppSettings, body: Sel
 
 
 @router.post("/{identifier}/publicar")
-def publish(identifier: str, auth: CurrentAuth, settings: AppSettings, body: Selection | None = None,
-            csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
+def publish(identifier: str, auth: CurrentAuth, settings: AppSettings, request: Request,
+            body: Selection | None = None, csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None):
     body = body or Selection()
-    return mutate(identifier, auth, settings, csrf_token, lambda s: s.publish(identifier, *scope(auth), body.skus, confirmed=body.confirmado))
+
+    def strong(store_batch, selection):
+        return security_center.store_authorization_session(auth, settings, purpose="store_publish", scope=store_batch,
+                                                           items=selection, request=request)
+
+    return mutate(identifier, auth, settings, csrf_token,
+                  lambda s: s.publish(identifier, *scope(auth), body.skus, confirmed=body.confirmado, strong=strong))
 
 
 @router.post("/{identifier}/retomar")

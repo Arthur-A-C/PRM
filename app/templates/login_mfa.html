@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "_brand_logos.html" as logos %}
+{% block body %}
+<main class="login-layout" id="conteudo">
+  {% include "_login_frame.html" %}
+  <section class="login-card" aria-labelledby="mfa-title">
+    <div class="brand-mark" aria-hidden="true">PRM</div>
+    <p class="eyebrow">Etapa 2 de 2</p>
+    <h1 id="mfa-title">Código do autenticador</h1>
+    <p class="muted">Abra o Google Authenticator, Microsoft Authenticator ou outro aplicativo TOTP e digite o código de 6 dígitos do PRM.</p>
+    {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/login/verificacao" class="stack">
+      <input type="hidden" name="form_token" value="{{ form_token }}">
+      <label for="code">Código</label>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="32" pattern="[0-9 ]{6,7}|[A-Za-z0-9 -]{10,13}" placeholder="123456">
+      <button type="submit">Verificar e entrar</button>
+    </form>
+    <details class="fine-print"><summary>Perdi o acesso ao celular</summary>
+      <p>Digite no campo acima um dos <strong>códigos de recuperação</strong> (formato <code>abcde-fghij</code>) guardados quando você ativou o 2FA. Cada código vale uma única vez.</p>
+      <p>Sem os códigos, peça a um administrador a <strong>redefinição do 2FA</strong>; ele confirmará sua identidade antes.</p>
+    </details>
+    <p class="fine-print"><a href="/login">Voltar e entrar com outra conta</a></p>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='/js/ui.js') }}?v=20261008-2" defer></script>{% endblock %}

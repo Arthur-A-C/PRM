@@ -115,6 +115,33 @@ class Settings(BaseSettings):
     password_min_length: int = Field(default=12, ge=8, le=128)
     # Contas antigas com senha abaixo do mínimo: o login correto não abre sessão e leva à troca obrigatória.
     enforce_password_policy_on_login: bool = True
+    # Sessões: expiração por inatividade (0 = desligada); o limite máximo continua session_ttl_hours.
+    session_idle_minutes: int = Field(default=240, ge=0, le=10080)
+    # --- Central de Segurança / 2FA (TOTP RFC 6238); ver docs/SEGURANCA_2FA.md ---------------------------------
+    # Disponibiliza a ativação voluntária do 2FA. Desligar NÃO desativa o 2FA de quem já o ativou.
+    mfa_enabled: bool = False
+    # Piloto (fase 2): e-mails autorizados a ativar, separados por vírgula. Vazio = todos (quando mfa_enabled).
+    mfa_pilot_emails: str = ""
+    # Chaves AES-256-GCM dos segredos TOTP: "id:base64url(32 bytes)" separadas por vírgula; a primeira cifra, as
+    # demais só decifram (rotação). Alternativa: arquivo (Docker secret) com o mesmo formato. Nunca no banco/Git.
+    mfa_encryption_keys: SecretStr = Field(default=SecretStr(""), repr=False)
+    mfa_encryption_keys_file: str = ""
+    mfa_issuer: str = "PRM"
+    mfa_cookie_name: str = "prm_mfa"
+    mfa_enrollment_minutes: int = Field(default=10, ge=2, le=60)
+    mfa_challenge_minutes: int = Field(default=5, ge=1, le=30)
+    mfa_challenge_max_attempts: int = Field(default=5, ge=1, le=20)
+    # Tolerância de relógio, em intervalos de 30 s para cada lado (1 = ±30 s).
+    mfa_valid_window: int = Field(default=1, ge=0, le=2)
+    # Códigos 2FA errados por conta (qualquer IP) dentro de PRM_LOGIN_WINDOW_MINUTES.
+    mfa_max_failures: int = Field(default=10, ge=3, le=100)
+    mfa_recovery_codes: int = Field(default=10, ge=5, le=20)
+    # Reautenticação (senha + 2FA, se ativo) vale por este tempo para ações sensíveis.
+    reauth_minutes: int = Field(default=10, ge=1, le=60)
+    # Autenticação reforçada para operações nas lojas: off | audit (só registra) | enforce (exige e o worker confere).
+    store_strong_auth: str = Field(default="audit", pattern="^(off|audit|enforce)$")
+    # Validade da autorização persistente usada pelo worker (lotes grandes levam horas).
+    store_authorization_hours: int = Field(default=12, ge=1, le=72)
     # Radar de Produtos: coleta pública limitada, sem busca geral/IA por padrão.
     radar_max_products: int = Field(default=50, ge=1, le=50)
     radar_fetch_timeout_seconds: int = Field(default=15, ge=3, le=60)

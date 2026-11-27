@@ -1,0 +1,56 @@
+{# Meu perfil → Segurança. Dados carregados de /api/v1/seguranca/minha-conta (security.js). #}
+<section class="sec-page" data-sec-profile aria-busy="true">
+  <div class="sec-notices" data-sec-notices hidden></div>
+
+  <article class="sec-card" aria-labelledby="sec-mfa-title">
+    <header class="sec-card-head">
+      <div><p class="eyebrow">Meu perfil → Segurança</p><h2 id="sec-mfa-title">Autenticação em duas etapas</h2></div>
+      <span class="sec-badge" data-sec-mfa-badge>—</span>
+    </header>
+    <p class="muted" data-sec-mfa-text>Carregando…</p>
+    <div class="sec-actions" data-sec-mfa-actions>
+      <button type="button" data-sec-action="enable" hidden>Ativar 2FA</button>
+      <button type="button" class="button-secondary" data-sec-action="replace" hidden>Trocar de celular</button>
+      <button type="button" class="button-secondary" data-sec-action="codes" hidden>Gerar novos códigos de recuperação</button>
+      <button type="button" class="button-danger" data-sec-action="disable" hidden>Desativar 2FA</button>
+    </div>
+
+    <div class="sec-enroll" data-sec-enroll hidden>
+      <ol class="mfa-steps">
+        <li>Instale o Google Authenticator, Microsoft Authenticator ou outro aplicativo TOTP.</li>
+        <li>No aplicativo, toque em <strong>Adicionar conta → Ler QR Code</strong> e aponte para a imagem.</li>
+        <li>Digite abaixo o código de 6 dígitos mostrado no aplicativo.</li>
+      </ol>
+      <img class="mfa-qr" data-sec-qr width="200" height="200" alt="QR Code para cadastrar o PRM no aplicativo autenticador">
+      <details class="fine-print"><summary>Não consigo ler o QR Code</summary><p>Chave para digitar no aplicativo (tipo “baseada em tempo”): <code class="mfa-secret" data-sec-secret></code></p></details>
+      <p class="fine-print" data-sec-enroll-note>O QR Code expira em poucos minutos e só é mostrado agora.</p>
+      <form class="sec-inline-form" data-sec-enroll-form>
+        <label for="sec-enroll-code">Código</label>
+        <input id="sec-enroll-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]{6,7}" required placeholder="123456">
+        <button type="submit">Confirmar e ativar</button>
+        <button type="button" class="button-secondary" data-sec-action="cancel">Cancelar</button>
+      </form>
+      <p class="sec-error" data-sec-enroll-error role="alert" hidden></p>
+    </div>
+
+    <div class="sec-codes" data-sec-codes hidden>
+      <h3>Códigos de recuperação</h3>
+      <p class="muted">Cada código vale <strong>uma única vez</strong> e <strong>não será mostrado de novo</strong>. Guarde em local seguro.</p>
+      <ul class="mfa-codes" data-sec-codes-list aria-label="Códigos de recuperação"></ul>
+      <button type="button" data-sec-action="codes-done">Guardei os códigos</button>
+    </div>
+  </article>
+
+  <article class="sec-card" aria-labelledby="sec-sessions-title">
+    <header class="sec-card-head">
+      <h2 id="sec-sessions-title">Sessões abertas</h2>
+      <button type="button" class="button-secondary" data-sec-action="end-others">Encerrar as outras sessões</button>
+    </header>
+    <div class="sec-table-wrap"><table class="sec-table"><thead><tr><th>Início</th><th>Último uso</th><th>Origem</th><th>2FA</th><th></th></tr></thead><tbody data-sec-sessions></tbody></table></div>
+  </article>
+
+  <article class="sec-card" aria-labelledby="sec-events-title">
+    <h2 id="sec-events-title">Atividade de segurança da conta</h2>
+    <ul class="sec-events" data-sec-events></ul>
+  </article>
+</section>

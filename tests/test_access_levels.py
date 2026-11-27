@@ -11,7 +11,9 @@ from app.main import app
 from app.config import get_settings
 from app.db import get_db_session
 from app.dependencies import get_current_auth
-from app.models import Organization, User, Company
+from app.models import (AuthChallenge, Company, LoginAttempt, LoginSession, Organization, RecoveryCode, SecurityEvent,
+                        SecurityPolicy, StoreWriteAuthorization, User, UserMFA)
+from datetime import datetime, timezone
 from app.routers import pages
 from app.services.access import api_allowed, visible_navigation, public_product_data
 from app.services.security import hash_secret, verify_password
@@ -20,14 +22,16 @@ from app.services.security import hash_secret, verify_password
 @pytest.fixture
 def accounts(monkeypatch):
     engine = create_engine('sqlite://', connect_args={'check_same_thread':False}, poolclass=StaticPool)
-    for model in (Organization, User, Company):
+    for model in (Organization, User, Company, LoginSession, LoginAttempt, UserMFA, RecoveryCode, AuthChallenge,
+                  SecurityPolicy, SecurityEvent, StoreWriteAuthorization):
         model.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as db:
         org=Organization(name='Access tests'); db.add(org); db.flush()
         user=User(name='Admin', email='admin@example.test', role='desenvolvedor',
                   organization_id=org.id, password_hash='unused', active=True)
         db.add(user); db.commit()
-        auth=SimpleNamespace(user=user, login_session=SimpleNamespace(csrf_hash=hash_secret('csrf-test')))
+        auth=SimpleNamespace(user=user, login_session=SimpleNamespace(id=uuid.uuid4(), csrf_hash=hash_secret('csrf-test'),
+                             reauth_at=datetime.now(timezone.utc), reauth_mfa=False, mfa_verified=False))
         app.dependency_overrides[get_current_auth]=lambda:auth
         app.dependency_overrides[get_db_session]=lambda:db
         monkeypatch.setattr(pages,'get_engine',lambda:engine)

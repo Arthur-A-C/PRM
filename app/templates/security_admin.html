@@ -1,0 +1,50 @@
+{# Administração → Segurança (gestor/desenvolvedor; autorização conferida no backend). Dados de /api/v1/seguranca/admin/visao. #}
+<section class="sec-page" data-sec-admin aria-busy="true">
+  <div class="sec-alert" data-adm-alert role="status" hidden></div>
+  <div class="sec-summary" data-adm-summary></div>
+
+  <article class="sec-card" aria-labelledby="adm-policy-title">
+    <header class="sec-card-head"><div><h2 id="adm-policy-title">Política de 2FA por cargo</h2><p class="muted">“A partir de” no futuro dá um período de adaptação: a pessoa é avisada, mas não bloqueada. Sem data, vale imediatamente (quem não tem 2FA será levado ao cadastro no próximo login).</p></div></header>
+    <div class="sec-table-wrap"><table class="sec-table"><thead><tr><th>Cargo</th><th>Exigir 2FA</th><th>A partir de</th><th></th></tr></thead><tbody data-adm-policy></tbody></table></div>
+  </article>
+
+  <article class="sec-card" aria-labelledby="adm-people-title">
+    <h2 id="adm-people-title">Pessoas</h2>
+    <div class="sec-table-wrap"><table class="sec-table"><thead><tr><th>Nome</th><th>Cargo</th><th>2FA</th><th>Exigência</th><th>Códigos restantes</th><th></th></tr></thead><tbody data-adm-people></tbody></table></div>
+  </article>
+
+  <article class="sec-card" aria-labelledby="adm-sessions-title">
+    <h2 id="adm-sessions-title">Sessões ativas</h2>
+    <div class="sec-table-wrap"><table class="sec-table"><thead><tr><th>Pessoa</th><th>Início</th><th>Último uso</th><th>Origem</th><th>2FA</th><th></th></tr></thead><tbody data-adm-sessions></tbody></table></div>
+  </article>
+
+  <article class="sec-card" aria-labelledby="adm-attempts-title">
+    <h2 id="adm-attempts-title">Tentativas recusadas e bloqueadas (7 dias)</h2>
+    <div class="sec-table-wrap"><table class="sec-table"><thead><tr><th>Quando</th><th>Conta</th><th>Etapa</th><th>Resultado</th><th>IP</th></tr></thead><tbody data-adm-attempts></tbody></table></div>
+  </article>
+
+  <article class="sec-card" aria-labelledby="adm-events-title">
+    <h2 id="adm-events-title">Eventos de segurança e mudanças de permissão</h2>
+    <div class="sec-table-wrap"><table class="sec-table"><thead><tr><th>Quando</th><th>Evento</th><th>Quem</th><th>Conta afetada</th><th>Detalhes</th></tr></thead><tbody data-adm-events></tbody></table></div>
+  </article>
+
+  <dialog class="sec-dialog" data-adm-reset aria-labelledby="adm-reset-title">
+    <form method="dialog" class="stack" data-adm-reset-form>
+      <h2 id="adm-reset-title">Redefinir 2FA de <span data-adm-reset-name></span></h2>
+      <p class="muted">Remove o autenticador da pessoa (o segredo nunca é exibido), encerra as sessões dela e exige novo cadastro. Confirme a identidade <strong>antes</strong>, por um canal que não dependa do e-mail ou do celular perdido.</p>
+      <label for="adm-verification">Como a identidade foi confirmada</label>
+      <select id="adm-verification" name="verification" required>
+        <option value="presencial">Presencialmente, com documento</option>
+        <option value="videochamada">Videochamada com documento</option>
+        <option value="telefone_cadastrado">Ligação para o telefone cadastrado no RH</option>
+        <option value="gestor_direto">Confirmação do gestor direto</option>
+      </select>
+      <label for="adm-reason">Motivo (mín. 10 caracteres)</label>
+      <input id="adm-reason" name="reason" minlength="10" maxlength="200" required placeholder="Ex.: celular roubado em 26/11, sem códigos de recuperação">
+      <label for="adm-ticket">Chamado/protocolo (opcional)</label>
+      <input id="adm-ticket" name="ticket" maxlength="80">
+      <p class="sec-error" data-adm-reset-error role="alert" hidden></p>
+      <div class="sec-actions"><button type="submit" value="ok" class="button-danger">Redefinir 2FA</button><button type="button" class="button-secondary" data-adm-reset-cancel>Cancelar</button></div>
+    </form>
+  </dialog>
+</section>

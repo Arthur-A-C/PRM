@@ -59,3 +59,4 @@ Dockerfile
 /*.xls
 /*.txt
 !/requirements*.txt
+secrets

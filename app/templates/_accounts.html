@@ -1,5 +1,5 @@
 {# Gestão de contas: nível de acesso escolhido em cartões (mesmos links /contas/criar/<nível>) e formulário ao lado.
-   Campos, rota e CSRF do formulário não mudaram. #}
+   Campos, rota e CSRF do formulário não mudaram; criar conta exige reautenticação de quem cria (Central de Segurança). #}
 {% set account_roles = [
   ('desenvolvedor', 'Desenvolvedor', 'Mesmas permissões do gestor nesta etapa.'),
   ('gestor', 'Gestor', 'Importações, integrações, digitalização e gestão de contas.'),
@@ -25,6 +25,10 @@
         <label for="account-name">Nome</label><input id="account-name" name="name" required maxlength="200">
         <label for="account-email">E-mail</label><input id="account-email" name="email" type="email" required maxlength="320" autocomplete="off">
         <label for="account-password">Senha (mínimo 12 caracteres)</label><input id="account-password" name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password">
+        <fieldset class="prm-account-confirm"><legend>Confirme sua identidade</legend>
+          <label for="account-admin-password">Sua senha</label><input id="account-admin-password" name="admin_password" type="password" maxlength="1024" autocomplete="current-password">
+          <label for="account-admin-code">Seu código 2FA <small>(se ativo)</small></label><input id="account-admin-code" name="admin_code" inputmode="numeric" maxlength="32" autocomplete="one-time-code">
+        </fieldset>
         <button type="submit">Criar {{ account_role }}</button>
       </form>
     </div>

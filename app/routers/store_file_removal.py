@@ -14,6 +14,8 @@ from app.routers.registration import require_manager as _require_manager
 from app.routers.store_integrations import authorized_settings as _authorized_settings
 from app.services import removal_backup as backups
 from app.services import store_removal_production as production
+from app.services import security_center
+from app.config import get_settings
 from app.services.store_config import COMPANIES
 from app.services.store_file_removal import Removals, parse_skus
 from app.services.store_registration_jobs import Jobs
@@ -248,7 +250,10 @@ def confirm(identifier: str, request: Request, auth: CurrentAuth, db: DbSession,
         operation_gate(perms, record["company"], "execute")
         count = target_count(removals, identifier, auth, companies, body.skus, {"review"}, approved_only=True)
         confirmation(body.confirmacao, phrase("executar", count, record["company"]))
-        return removals.confirm(identifier, *scope(auth), settings, body.skus, companies=companies, confirmed=True, authorization_session=db)
+        granted = security_center.store_authorization_session(auth, get_settings(), purpose="store_removal",
+                                                              scope=identifier, items=body.skus or (), request=request)
+        return removals.confirm(identifier, *scope(auth), settings, body.skus, companies=companies, confirmed=True,
+                                authorization_session=db, strong=granted)
     return batch_action(identifier, auth, db, csrf_token, "executar", action)
 
 
@@ -262,7 +267,10 @@ def restore(identifier: str, request: Request, auth: CurrentAuth, db: DbSession,
         count = sum(1 for i in removals.detail(identifier, *scope(auth), companies)["items"]
                     if i["restorable"] and (body.skus is None or i["sku"] in body.skus))
         confirmation(body.confirmacao, phrase("restaurar", count, record["company"]))
-        return removals.request_restore(identifier, *scope(auth), body.skus, companies=companies, confirmed=True, authorization_session=db)
+        granted = security_center.store_authorization_session(auth, get_settings(), purpose="store_restore",
+                                                              scope=identifier, items=body.skus or (), request=request)
+        return removals.request_restore(identifier, *scope(auth), body.skus, companies=companies, confirmed=True,
+                                        authorization_session=db, strong=granted)
     return batch_action(identifier, auth, db, csrf_token, "restaurar", action)
 
 

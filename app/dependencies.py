@@ -17,7 +17,7 @@ def get_current_auth(
     db: DbSession,
     settings: AppSettings,
 ) -> AuthContext:
-    context = find_auth_context(db, request.cookies.get(settings.session_cookie_name))
+    context = find_auth_context(db, request.cookies.get(settings.session_cookie_name), settings)
     if context is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

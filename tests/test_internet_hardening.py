@@ -18,7 +18,8 @@ from starlette.routing import Route
 from app.config import get_settings
 from app.db import get_db_session
 from app.main import app
-from app.models import LoginAttempt, LoginSession, Organization, User
+from app.models import (AuthChallenge, LoginAttempt, LoginSession, Organization, RecoveryCode, SecurityEvent,
+                        SecurityPolicy, StoreWriteAuthorization, User, UserMFA)
 from app.services import auth as auth_service
 from app.services.http_security import THEME_SCRIPT_SHA256, SameOriginMiddleware, allowed_host_list
 from app.services.security import hash_password, validate_new_password, verify_password
@@ -29,7 +30,8 @@ STRONG = "frase-longa-e-segura-1"
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for model in (Organization, User, LoginSession, LoginAttempt):
+    for model in (Organization, User, LoginSession, LoginAttempt, UserMFA, RecoveryCode, AuthChallenge,
+                  SecurityPolicy, SecurityEvent, StoreWriteAuthorization):
         model.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
         org = Organization(name="Testes")
