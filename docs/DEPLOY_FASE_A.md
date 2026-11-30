@@ -95,8 +95,8 @@ antes da migração.
   O script recusa se a impressão digital não conferir, se não for a raiz do Caddy ou se não for uma CA.
   Sem administrador: `-SoUsuario`. Só conferir: `-SoConferir`. Sem script: `certutil -dump prm-raiz.crt`
   (linha "Hash Cert(sha256)") e `certutil -addstore -f Root prm-raiz.crt`.
-- Chrome e Edge usam o repositório do Windows; Firefox também, com `security.enterprise_roots.enabled` (padrão no
-  Windows). Celulares exigem instalação própria.
+- Chrome e Edge usam o repositório do Windows. No Firefox, conferir em `about:config` que
+  `security.enterprise_roots.enabled` está `true` (se não estiver, ligar). Celulares exigem instalação própria.
 - Validade: raiz 10 anos; intermediária e certificado do site são renovados sozinhos pelo Caddy (o do site vale 12 h).
 - Persistência: a CA fica no volume `caddy-data`; recriar ou reiniciar o gateway não muda a raiz (ensaiado). Se o
   volume for perdido, nasce outra raiz e todos os PCs precisam da nova: por isso `root.crt`/`root.key` entram no backup
@@ -135,4 +135,9 @@ Procedimento (com api e workers parados; o banco com problema é renomeado, não
 Precisa de espaço livre equivalente ao banco (≈ 6 GB hoje) dentro do Docker Desktop.
 
 ## Tempos medidos
-(preenchido pelo ensaio de backup de 30/11/2026)
+Ensaio de 30/11/2026 na produção, somente leitura, com o PRM ocioso:
+- `pg_dump` do banco (5,8 GB em disco): **3 min 48 s**, arquivo de 594 MiB, `pg_restore --list` ok;
+- restauração completa desse dump num Postgres descartável sem rede: **≈ 10 min**, schema 0025 e contagens iguais às
+  da produção (usuários, fornecedores, atividades, 528.397 pares do comparador);
+- filas SQLite + configuração: 18 s; imagens anteriores marcadas e salvas: 1 min 43 s (0,8 GiB).
+A duração total da janela depende principalmente do backup do banco e das verificações; não há tempo garantido.
