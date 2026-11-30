@@ -5,6 +5,9 @@
 # (app/services/http_security.py), assim valem também atrás de outro proxy.
 {
 	admin off
+	# Navegadores não enviam SNI ao acessar por IP (https://192.168.0.199). Sem isto o Caddy procura certificado para o
+	# IP interno do contêiner (Docker Desktop) e recusa o handshake.
+	default_sni {$PRM_PUBLIC_HOST}
 	servers {
 		timeouts {
 			read_header 30s

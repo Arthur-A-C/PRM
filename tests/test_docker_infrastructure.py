@@ -21,6 +21,8 @@ def test_compose_is_isolated_and_has_all_workers():
     assert [p.rsplit(":", 1)[-1] for p in services["gateway"]["ports"]] == ["80", "443", "443/udp", "8001"]
     caddyfile = Path("docker/Caddyfile").read_text(encoding="utf-8")
     assert "http://:8001 {\n\tredir https://{$PRM_PUBLIC_HOST}{uri} 308\n}\n" in caddyfile.replace("\r\n", "\n")
+    # Acesso por IP chega sem SNI: o Caddy precisa de um nome padrão para escolher o certificado.
+    assert "\tdefault_sni {$PRM_PUBLIC_HOST}\n" in caddyfile.replace("\r\n", "\n")
     assert [name for name, s in services.items() if "ports" in s] == ["gateway"]
     assert services["db"]["volumes"] == ["postgres:/var/lib/postgresql"]
     assert "${PRM_DB_PASSWORD:?" in services["db"]["environment"]["POSTGRES_PASSWORD"]

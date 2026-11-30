@@ -1,108 +1,138 @@
-# Deploy da Fase A — infraestrutura segura (roteiro)
+# Deploy da Fase A — HTTPS interno e Central de Segurança desligada
 
-Leva a produção (`prm-docker`, hoje em `Documents\PRM` com 35 arquivos compose sobrepostos e nginx em
-`http://192.168.0.199:8001`) para o código do `release/prm-geral` com HTTPS, endurecimento de login, isolamento entre
-organizações e a Central de Segurança **instalada mas desligada**:
+Leva a produção (`prm-docker`, hoje com nginx em `http://192.168.0.199:8001`) para o código do `release/prm-geral`
+com HTTPS em `https://192.168.0.199` (CA interna do Caddy), endurecimento de login, isolamento entre organizações e a
+Central de Segurança **instalada mas desligada**.
 
-| Variável | Valor na Fase A | Observação |
+Os scripts citados ficam em `Documents\PRM-deploy-backups\fase-a-seguranca-20261127\` ("kit"). Nenhum passo remove
+volumes. Cada passo marcado com ▶ exige autorização.
+
+| Variável | Fase A | Observação |
 |---|---|---|
-| `PRM_MFA_ENABLED` | `false` | Ninguém ativa 2FA ainda. |
+| `PRM_MFA_ENABLED` | `false` | Ninguém ativa 2FA; quem já tem 2FA (ninguém hoje) continuaria pedindo código. |
 | `PRM_STORE_STRONG_AUTH` | `audit` | Registra, nunca bloqueia envios. |
-| `PRM_PUBLISH_ENABLED` | **mesmo valor efetivo de hoje** (`false`) | Escrever explicitamente no `.env`. |
-| `PRM_REMOVAL_PRODUCTION_ALLOWED` | mesmo valor de hoje (`false`) | Idem. |
+| `PRM_PUBLISH_ENABLED` | `false` | Mesmo valor efetivo de hoje, agora escrito no `.env`. |
+| `PRM_REMOVAL_PRODUCTION_ALLOWED` | `false` | Idem. |
+| `PRM_LOGIN_MAX_FAILURES_PER_IP` | `100` | Docker Desktop: todos chegam com o mesmo IP (172.18.0.1); o limite por conta (5 em 15 min) continua. |
 
-Nada aqui foi executado. Cada passo exige autorização.
+## O que muda e o que não muda
 
-## 0. Decisões antes da janela
-1. **Endereço e certificado** (ver seção 6). Recomendado para já: `https://192.168.0.199` com a CA interna do Caddy
-   (`PRM_TLS_MODE=internal`) e a raiz instalada nos computadores dos funcionários. Alternativa com certificado público:
-   nome no domínio da empresa + desafio DNS-01 (exige build do Caddy com o módulo do provedor de DNS).
-2. **Senha do banco:** a produção usa `local-test-only` (definida no compose antigo). Para manter o rollback trivial, a
-   Fase A usa a mesma senha em `PRM_DB_PASSWORD`; a troca (`ALTER ROLE prm PASSWORD ...`) vira um passo separado,
-   depois da estabilização, com rollback próprio. O banco não publica porta e fica em rede interna.
-3. **Janela:** ~15 min de indisponibilidade (todos os contêineres são recriados; o dry run confirma).
+| Item | Fase A |
+|---|---|
+| api, worker-registration, worker-removal, worker-datasheets, worker-alerts, worker-radar | recriados (código novo; todos rodam a mesma imagem) |
+| gateway | trocado: nginx → Caddy (443 HTTPS; 80 e 8001 só redirecionam) |
+| db (Postgres) | **não é recriado**: mesmo contêiner, mesma rede interna, mesma senha |
+| rede `prm-docker_ingress` | recriada com a mesma sub-rede (172.18.0.0/16), para o Caddy ter IP fixo (172.18.0.250) |
+| volumes (dados, fotos, filas, Postgres) | intocados; criados `caddy-data` e `caddy-config` |
+| banco | migração aditiva 0025 → 0027 (tabelas novas + colunas opcionais em `sessions` e `login_attempts`) |
+
+Por que não recriar menos: os seis serviços de aplicação rodam o mesmo código; manter parte deles na versão antiga
+misturaria versões sobre o mesmo banco e deixaria as credenciais das lojas em workers que não precisam delas. O
+banco fica de fora, porque nada nele precisa mudar agora. A rede só é recriada quando nenhum contêiner está ligado a
+ela (ensaiado: com um contêiner antigo ligado, o compose para o serviço novo e falha). Por isso o passo "parar" vem
+antes da migração.
+
+## 0. Decisões (antes da janela)
+1. **HTTPS:** Opção A (escolhida): `https://192.168.0.199`, CA interna do Caddy, raiz instalada em cada PC.
+2. **Quem pode acessar** (`firewall_fase_a.ps1`): a rede local inteira (`192.168.0.0/24`) ou só os PCs da equipe
+   (hoje a regra "PRM - Equipe autorizada" lista 192.168.0.5, .6 e .25, mas **não está em vigor**: a rede do servidor
+   está no perfil Público e a regra vale só para Domínio/Privado).
+3. **IP do servidor:** 192.168.0.199 está fixo na placa Wi-Fi (manual). Reservar/excluir esse IP do DHCP do roteador
+   (192.168.0.1), para nenhum outro aparelho recebê-lo.
+4. **Senha do banco:** continua a atual na Fase A; a troca é um passo separado, depois.
 
 ## 1. Preparação (sem afetar a produção)
-1. Exportar o código do commit aprovado, nunca a pasta de trabalho:
-   `git archive <commit> | tar -x -C C:\PRM-deploy\fase-a` e `docker build -t prm:geral-fase-a-AAAAMMDD .`
-2. `.env` do servidor a partir de `.env.servidor.example`, copiando de `Documents\PRM\.env` as credenciais das lojas,
-   chaves de IA e `PRM_STORE_ORGANIZATION_ID`. Acrescentar:
-   ```
-   PRM_IMAGE_TAG=geral-fase-a-AAAAMMDD
-   PRM_PUBLIC_HOST=192.168.0.199
-   PRM_TLS_MODE=internal
-   PRM_HTTP_BIND=192.168.0.199          # só a interface da rede local
-   PRM_INGRESS_SUBNET=172.18.0.0/16     # sub-rede da rede prm-docker_ingress existente
-   PRM_GATEWAY_IP=172.18.0.250          # livre nessa sub-rede; o Caddy usa este IP
-   PRM_DB_PASSWORD=<senha atual>        # ver decisão 2
-   PRM_RADAR_DB_PASSWORD=<senha atual do papel prm_radar>
-   PRM_PUBLISH_ENABLED=false
-   PRM_REMOVAL_PRODUCTION_ALLOWED=false
-   PRM_MFA_ENABLED=false
-   PRM_STORE_STRONG_AUTH=audit
-   ```
-3. Chave do 2FA (precisa existir mesmo desligada): `python docker/mfa_keys.py gerar secrets\prm_mfa_keys`; guardar o
-   conteúdo no cofre e anotar a impressão digital (`python docker/mfa_keys.py impressao secrets\prm_mfa_keys`).
-4. Validar sem mudar nada:
-   - `docker compose -p prm-docker -f compose.yaml --env-file .env config --quiet`
-   - `docker compose -p prm-docker -f compose.yaml --env-file .env up -d --dry-run --no-build`
-     (esperado: recriação de todos os contêineres, da rede `prm-docker_ingress` e criação de `caddy-data`/`caddy-config`;
-     nenhum volume de dados removido).
-5. Guardar a lista exata dos compose atuais para o rollback (rótulo `com.docker.compose.project.config_files` do
-   contêiner `prm-docker-api-1`) e marcar as imagens atuais com `prm:rollback-*-AAAAMMDD`.
+1. ▶ Commit aprovado → código: `git archive <commit> | tar -x -C <kit>\codigo`.
+2. ▶ Imagem: `docker build -t prm:geral-fase-a-AAAAMMDD <kit>\codigo` (sem tarefas pesadas ao mesmo tempo).
+3. `.env`: `python montar_env.py AAAAMMDD` → `.env.fase-a` com os valores **efetivos** dos contêineres atuais (lojas,
+   organização, IA de fornecedores, Brave, senhas do banco) + os da tabela acima. Não imprime valores.
+4. Chave do 2FA (precisa existir mesmo desligada): `python <kit>\codigo\docker\mfa_keys.py gerar <kit>\codigo\secrets\prm_mfa_keys`;
+   guardar o arquivo no cofre; anotar a impressão digital (`... impressao ...`).
+5. Conferências (não alteram nada):
+   - `python rollback.py conferir` → os 8 serviços "Running" (rollback reconstrói exatamente o que roda hoje);
+   - `python deploy_fase_a.py conferir` → `config --quiet` ok; dry run: migração, recriação dos 7 serviços de
+     aplicação e da rede `ingress`; **db não aparece**; nenhum volume removido.
+6. Backup dos volumes de arquivos (não mudam no deploy; pesado, fazer antes da janela): `python backup.py volumes`.
 
-## 2. Janela: filas paradas e backup
-1. Confirmar filas ociosas (nenhum `queued`/`running`):
-   - Cadastro via API: `SELECT state, count(*) FROM jobs GROUP BY state` em `/app/data/store_publish/jobs.sqlite3`
-     (somente leitura, `mode=ro`);
-   - Remoção, geração em lote e Radar: telas de acompanhamento sem itens em execução.
-   Lotes em `awaiting_*`, `review` ou `blocked` não andam sozinhos e não são afetados.
-2. Parar só os workers, de forma ordenada (`stop_grace_period` 45 s; nenhum lote é cancelado):
-   `docker compose -p prm-docker -f <compose atuais> stop worker-registration worker-removal worker-datasheets worker-alerts worker-radar`
-3. Backup:
-   - `docker exec prm-docker-db-1 pg_dump -U prm -d prm_docker -Fc -f /tmp/prm-AAAAMMDD.dump`, copiar para fora
-     (`docker cp`) e para o volume `backups`;
-   - integridade: `pg_restore --list` sem erro + SHA-256 registrado;
-   - filas SQLite (`store_publish`, `datasheet_batches`, `integrations`) com `sqlite3 .backup` e `PRAGMA integrity_check`;
-   - cópia do arquivo de chaves do 2FA junto do registro do backup (o banco sozinho não decifra TOTP; ver
-     `docs/SEGURANCA_2FA.md`).
+## 2. Janela
+1. `python estado.py estado-antes.json` → precisa dizer "filas ociosas". Lotes em `awaiting_*`, `review`, `blocked`
+   não andam sozinhos e não são afetados.
+2. ▶ `python deploy_fase_a.py parar` (para workers, gateway e api antigos; os contêineres ficam para o rollback; o
+   banco continua no ar). A partir daqui o PRM está fora do ar.
+3. ▶ `python backup.py tudo` → `backup-AAAAMMDD-HHMM\`: `prm_docker.dump` (+ `pg_restore --list`), `papeis.sql`,
+   filas SQLite (`integrity_check`), `.env`/compose/inspect, imagens anteriores (`prm:rollback-*` + `.tar`),
+   `MANIFESTO.sha256`. Ensaio de 30/11/2026: ver "Tempos medidos".
+4. ▶ `python deploy_fase_a.py migrar` → `20261126_0027`.
+5. ▶ `python deploy_fase_a.py api` → espera "API saudável".
+6. ▶ `python deploy_fase_a.py gateway`.
+7. ▶ Firewall (administrador): `firewall_fase_a.ps1 -Autorizados <decisão 0.2>`.
+8. ▶ `certificado\exportar_raiz.ps1` → `prm-raiz.crt` + impressão digital SHA-256 (ver seção 4).
+9. Verificação rápida (seção 3) com um gestor. Se falhar: rollback (seção 5).
+10. ▶ `python deploy_fase_a.py workers` (um por vez, 20 s entre eles).
+11. `python estado.py estado-depois.json` e `python estado.py --comparar estado-antes.json estado-depois.json`.
 
-## 3. Deploy
-1. Migração (aditiva, 0025 → 0027): `docker compose -p prm-docker -f compose.yaml --env-file .env run --rm migrate`.
-2. `docker compose -p prm-docker -f compose.yaml --env-file .env up -d` (só o compose novo).
-3. A porta 8001 passa a ser do Caddy e **só redireciona** (308) para `https://192.168.0.199`; nenhuma página, API ou cookie
-   é servido em HTTP. Os favoritos antigos continuam funcionando. Fechar a 8001 depois: remover `PRM_LEGACY_HTTP_PORT`
-   do compose ou bloqueá-la no firewall.
-4. Instalar a raiz da CA interna nos computadores (uma vez):
-   `docker cp prm-docker-gateway-1:/data/caddy/pki/authorities/local/root.crt .` e, em cada PC,
-   `certutil -addstore -f Root root.crt` (ou GPO). Conferir a impressão digital antes de distribuir.
+## 3. Verificação após a implantação
+- `https://192.168.0.199/login` sem alerta num PC com a raiz instalada; cadeado mostra emissor
+  "Caddy Local Authority"; `http://192.168.0.199:8001/qualquer` → 308 para `https://192.168.0.199/qualquer`.
+- Login dos três gestores; troca obrigatória para quem tiver senha com menos de 12 caracteres (vai para
+  `/conta/senha?motivo=politica`, sem abrir sessão antes da troca).
+- Navegação: Dashboard, Planner, Radar, Digitalização, Cadastro via API (histórico e lotes), Integrações
+  WooCommerce ("Testar conexão" é somente leitura), Fornecedores, Catálogos.
+- Central de Segurança abre; mostra 2FA desligado e lojas em `audit`.
+- `estado.py --comparar`: filas com o mesmo número de itens por estado; contas e organizações iguais.
+- Travas: `PRM_PUBLISH_ENABLED=false`, `PRM_REMOVAL_PRODUCTION_ALLOWED=false`, `PRM_MFA_ENABLED=false`,
+  `PRM_STORE_STRONG_AUTH=audit` em api e workers de loja (`estado.py` mostra).
+- `/docs` e `/openapi.json` → 404; a API não responde direto (só o gateway publica portas).
+- Logs: `docker logs prm-docker-api-1` sem `Traceback`; nenhum segredo (`otpauth`, senhas) nos logs.
+- Firewall: de um PC fora da lista autorizada, `https://192.168.0.199` não conecta.
+- Reiniciar o gateway (`docker restart prm-docker-gateway-1`) e conferir que a impressão digital da raiz não muda.
 
-## 4. Verificação (antes de liberar os usuários)
-- `https://192.168.0.199/login` sem alerta de certificado nos PCs com a raiz instalada; `http://192.168.0.199:8001` → 308.
-- Login dos três gestores, navegação, Cadastro via API (histórico e lotes), Planner, Radar, Digitalização,
-  Integrações WooCommerce ("Testar conexão" é somente leitura).
-- `docker exec prm-docker-api-1 env | grep -E "PRM_(PUBLISH_ENABLED|REMOVAL_PRODUCTION_ALLOWED|MFA_ENABLED|STORE_STRONG_AUTH)="`
-  → `false`, `false`, `false`, `audit` (o mesmo nos workers de loja).
-- Central de Segurança abre; `/docs` e `/openapi.json` → 404.
-- Workers: filas com o mesmo número de itens por estado de antes do deploy.
+## 4. Certificado nos PCs (Opção A)
+- A raiz é pública (só o `root.crt`); a chave privada `root.key` nunca sai do volume `caddy-data`.
+- Distribuição: `prm-raiz.crt` + `certificado\instalar_raiz_prm.ps1` por pasta compartilhada ou pendrive. A
+  impressão digital SHA-256 vai por **outro canal** (impressa ou conferida pessoalmente com quem exportou).
+- Em cada PC (administrador): `powershell -ExecutionPolicy Bypass -File instalar_raiz_prm.ps1 -Arquivo prm-raiz.crt -Sha256 <impressão>`.
+  O script recusa se a impressão digital não conferir, se não for a raiz do Caddy ou se não for uma CA.
+  Sem administrador: `-SoUsuario`. Só conferir: `-SoConferir`. Sem script: `certutil -dump prm-raiz.crt`
+  (linha "Hash Cert(sha256)") e `certutil -addstore -f Root prm-raiz.crt`.
+- Chrome e Edge usam o repositório do Windows; Firefox também, com `security.enterprise_roots.enabled` (padrão no
+  Windows). Celulares exigem instalação própria.
+- Validade: raiz 10 anos; intermediária e certificado do site são renovados sozinhos pelo Caddy (o do site vale 12 h).
+- Persistência: a CA fica no volume `caddy-data`; recriar ou reiniciar o gateway não muda a raiz (ensaiado). Se o
+  volume for perdido, nasce outra raiz e todos os PCs precisam da nova: por isso `root.crt`/`root.key` entram no backup
+  do cofre (junto da chave do 2FA) depois do primeiro start.
+- Acesso por IP chega sem SNI; o Caddyfile tem `default_sni {$PRM_PUBLIC_HOST}`. Sem isso o handshake falha no Docker
+  Desktop (reproduzido em 30/11/2026).
 
-## 5. Rollback (retorno às imagens anteriores)
-1. `docker compose -p prm-docker -f <compose atuais, na ordem guardada> up -d` — volta nginx/8001 e as imagens antigas.
-   A rede `prm-docker_ingress` é recriada de novo; os volumes de dados não mudam.
-2. O banco fica em 0027: a versão anterior funciona com ele (homologado). Só restaure o dump se a migração em si
-   falhar: `pg_restore --clean --if-exists -d prm_docker` a partir do backup do passo 2.
-3. Sessões: os cookies e a tabela `sessions` são os mesmos nos dois lados; sessões continuam válidas. Para invalidar
-   as criadas depois do deploy: `UPDATE sessions SET revoked_at=now() WHERE created_at > '<início do deploy>'`.
-4. O volume `caddy-data` (CA interna e certificados) é preservado para a próxima tentativa.
+## 5. Rollback
+### 5.1 Só os contêineres (banco continua em 0027) — padrão
+`python rollback.py dry` e, com autorização, `python rollback.py apply`. Recria api, gateway (nginx/8001) e workers
+com a configuração exata de antes (lista de compose e `.env` de **cada** serviço; ensaiado: 8 de 8 idênticos). A rede
+`ingress` mantém a sub-rede (`compose.rollback-rede.yaml`). O banco não é tocado.
+- Ensaiado: a versão anterior sobe com o banco em 0027, aceita login, navega e aceita as sessões abertas na versão
+  nova; os workers anteriores rodam sem erro.
+- Nada se perde: contas, sessões (mesmo cookie `prm_docker_session` e mesma tabela), arquivos, imagens, documentos,
+  filas e configurações comerciais continuam onde estão.
+- Remanescente: as tabelas da Central de Segurança ficam no banco, sem uso pela versão anterior. Se o 2FA não foi
+  ativado (Fase A), não há nada nelas além de eventos de auditoria.
 
-## 6. HTTPS para o endereço usado pelos funcionários
-- Hoje: `http://192.168.0.199:8001` (todos os acessos nos logs do gateway vêm desse endereço), rede local, máquina em
-  WORKGROUP (sem AD), sem DNS interno.
-- Let's Encrypt (HTTP-01/TLS-ALPN) é impossível para um IP privado e exigiria expor o servidor à internet: descartado.
-- **Opção A (pronta e homologada):** `PRM_PUBLIC_HOST=192.168.0.199`, `PRM_TLS_MODE=internal`. O Caddy emite certificado
-  para o IP com a CA interna; é confiável depois de instalar a raiz em cada PC.
-- **Opção B (certificado público, sem instalar nada nos PCs):** nome como `prm.<domínio da empresa>` apontando para
-  192.168.0.199 no DNS público ou interno + ACME DNS-01 (token da API do provedor de DNS; Caddy com o módulo do
-  provedor). Não expõe o servidor; precisa da decisão de TI sobre domínio e provedor.
-- Docker Desktop no Windows troca o IP de origem pelo da rede Docker: o limite de tentativas por IP passa a valer para
-  todos juntos. Os limites por conta continuam efetivos; avalie aumentar `PRM_LOGIN_MAX_FAILURES_PER_IP`.
+### 5.2 Desfazer a migração (sem perder dados de negócio)
+Só se for preciso voltar o schema para 0025 (por exemplo, para reaplicar a migração):
+`docker compose ... run --rm --no-deps migrate python -m alembic downgrade 20261110_0025` com a imagem nova, depois
+5.1. Remove apenas as tabelas/colunas da Fase A (tentativas de login, 2FA, eventos de segurança). Ensaiado.
+
+### 5.3 Restaurar o backup do banco — só em último caso
+Necessário apenas se a migração falhar no meio e deixar o banco inconsistente, ou se o banco for corrompido.
+**Perde tudo o que foi gravado depois do backup** (passo 2.3): oportunidades/pesquisas do Radar, follow-ups do
+Planner, cadastros de fornecedores, digitalizações, logins/sessões, alterações de usuários. As filas SQLite e os
+arquivos em volume não voltam junto: restaurar também `jobs.sqlite3` só se o worker tiver gravado algo depois.
+Procedimento (com api e workers parados; o banco com problema é renomeado, não apagado):
+1. `python backup.py banco --sem-checar-filas` (guarda também o estado com problema);
+2. `docker exec prm-docker-db-1 psql -U prm -d postgres -c "ALTER DATABASE prm_docker RENAME TO prm_docker_falha_AAAAMMDD"`;
+3. `docker exec prm-docker-db-1 createdb -U prm prm_docker`;
+4. `docker exec -i prm-docker-db-1 pg_restore -U prm -d prm_docker --exit-on-error < backup-...\prm_docker.dump`;
+5. conferir `select version_num from alembic_version` (= 0025) e seguir 5.1.
+Precisa de espaço livre equivalente ao banco (≈ 6 GB hoje) dentro do Docker Desktop.
+
+## Tempos medidos
+(preenchido pelo ensaio de backup de 30/11/2026)

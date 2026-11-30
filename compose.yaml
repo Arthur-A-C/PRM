@@ -163,6 +163,9 @@ services:
       <<: [*environment, *store-credentials]
       # Só o gateway pode informar o IP/protocolo do cliente (X-Forwarded-*); necessário para HTTPS e limite de login.
       FORWARDED_ALLOW_IPS: ${PRM_GATEWAY_IP:-172.16.250.10}
+      # No Docker Desktop (Windows) todos os clientes chegam com o mesmo IP da rede Docker: o limite "por IP" vira um
+      # limite para todos juntos. Lá, aumente este valor; os limites por conta continuam valendo.
+      PRM_LOGIN_MAX_FAILURES_PER_IP: ${PRM_LOGIN_MAX_FAILURES_PER_IP:-20}
       # 2FA: só a API decifra segredos TOTP. A chave vem do Docker secret abaixo (arquivo fora do Git, da imagem e
       # do banco; não aparece em `docker inspect`). Ver docs/SEGURANCA_2FA.md, "Backup e rotação das chaves".
       PRM_MFA_ENABLED: ${PRM_MFA_ENABLED:-false}
