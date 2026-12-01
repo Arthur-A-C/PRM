@@ -67,10 +67,27 @@
     return pending;
   }
 
+  // Sessão vencida (7 dias) ou encerrada: qualquer 401 da API que não seja pedido de reautenticação é conferido
+  // em /api/v1/auth/me; se a sessão não existe mais, volta para o login com aviso (uma vez só).
+  let leaving = false;
+  async function sessionEnded(input) {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (leaving || url.origin !== location.origin || !url.pathname.startsWith("/api/") || url.pathname.startsWith("/api/v1/auth/")) return false;
+    const me = await nativeFetch("/api/v1/auth/me", { credentials: "same-origin" }).catch(() => null);
+    if (!me || me.status !== 401) return false;
+    leaving = true;
+    location.assign("/login?sessao=expirada");
+    return true;
+  }
+
   window.PRMReauth = { confirm: confirmIdentity };
   window.fetch = async function (input, init) {
     const response = await nativeFetch(input, init);
-    if (response.status !== 401 || response.headers.get("X-PRM-Reauth") !== "required") return response;
+    if (response.status !== 401) return response;
+    if (response.headers.get("X-PRM-Reauth") !== "required") {
+      await sessionEnded(input);
+      return response;
+    }
     const data = await response.clone().json().catch(() => ({}));
     const detail = data && typeof data.detail === "object" ? data.detail : {};
     const ok = await confirmIdentity(detail.message, !!detail.mfa);

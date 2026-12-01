@@ -15,6 +15,8 @@ router = APIRouter(prefix="/api/v1/auth", tags=["autenticação"])
 
 
 def set_auth_cookies(response: Response, token: str, csrf: str, settings: AppSettings) -> None:
+    # Cookie persistente (Max-Age): sobrevive ao fechar o navegador até o fim da validade da sessão. A validade
+    # real é conferida no servidor (expires_at); o cookie só não fica sendo enviado depois do prazo.
     max_age = settings.session_ttl_hours * 3600
     response.set_cookie(
         settings.session_cookie_name,
@@ -129,5 +131,6 @@ def logout(
     if not csrf_token or not secrets_match(auth.login_session.csrf_hash, csrf_token):
         raise HTTPException(status_code=403, detail="Token CSRF inválido.")
     auth.login_session.revoked_at = datetime.now(timezone.utc)
+    auth.login_session.revoked_reason = "saída (logout)"
     db.commit()
     clear_auth_cookies(response, settings)

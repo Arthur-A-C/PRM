@@ -270,8 +270,8 @@
 
 {% block scripts %}
   {# Reautenticação (senha + 2FA) para ações sensíveis: precisa vir antes dos scripts das páginas. #}
-  <script src="{{ url_for('static', path='/js/reauth.js') }}?v=20261126-2fa" defer></script>
-  {% if title in ('Minha segurança', 'Central de Segurança') %}<script src="{{ url_for('static', path='/js/security.js') }}?v=20261126-2fa" defer></script>{% endif %}
+  <script src="{{ url_for('static', path='/js/reauth.js') }}?v=20261201-sessao7d" defer></script>
+  {% if title in ('Minha segurança', 'Central de Segurança') %}<script src="{{ url_for('static', path='/js/security.js') }}?v=20261201-sessao7d" defer></script>{% endif %}
   {% if title in ("Cadastro via API", "Resolução de Imagens", "Publicação em Lote", "Geração em Lote") %}<script src="{{ url_for('static', path='/js/local-files.js') }}?v=20261023-svg" defer></script>{% endif %}
   {% if title == "Cadastro via API" %}<script src="{{ url_for('static', path='/js/store-registration.js') }}?v=20261125-lote" defer></script>{% endif %}
   {% if title == "Pauta Semanal" %}<script src="{{ url_for('static', path='/js/weekly-agenda.js') }}?v=20261028-ux3" defer></script>{% endif %}

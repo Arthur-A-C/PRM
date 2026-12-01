@@ -89,8 +89,8 @@
       notices.hidden = !data.notices.length;
 
       $(root, "[data-sec-sessions]").replaceChildren(...data.sessions.map((s) => el("tr", {},
-        el("td", { text: fmt(s.created_at) }), el("td", { text: fmt(s.last_seen_at) }), el("td", { text: origin(s) }),
-        el("td", { text: s.mfa ? "Sim" : "Não" }),
+        el("td", { text: fmt(s.created_at) }), el("td", { text: fmt(s.last_seen_at) }), el("td", { text: fmt(s.expires_at) }),
+        el("td", { text: origin(s) }), el("td", { text: s.mfa ? "Sim" : "Não" }),
         el("td", {}, s.current ? el("span", { class: "sec-badge", "data-state": "ok", text: "Esta sessão" })
           : el("button", { type: "button", class: "button-secondary", text: "Encerrar", on: { click: () => act(`/api/v1/seguranca/sessoes/${s.id}/encerrar`, "Sessão encerrada.") } })))));
 
@@ -180,7 +180,7 @@
           ["Chave de cifra", s.keys_configured ? "Configurada" : "Ausente"],
           ["Autenticação reforçada nas lojas", { off: "Desligada", audit: "Auditoria", enforce: "Obrigatória" }[s.store_strong_auth]],
           ["Inatividade da sessão", s.session_idle_minutes ? `${s.session_idle_minutes} min` : "Sem limite"],
-          ["Duração máxima da sessão", `${s.session_ttl_hours} h`],
+          ["Duração máxima da sessão", s.session_ttl_hours % 24 ? `${s.session_ttl_hours} h` : `${s.session_ttl_hours / 24} dias (${s.session_ttl_hours} h, absoluta)`],
           ["Pessoas com 2FA", `${d.people.filter((p) => p.mfa).length} de ${d.people.filter((p) => p.active).length}`]]
           .map(([k, v]) => el("div", { class: "sec-metric" }, el("small", { text: k }), el("strong", { text: v }))));
 
@@ -220,7 +220,7 @@
 
       $(root, "[data-adm-sessions]").replaceChildren(...d.sessions.map((s) => el("tr", {},
         el("td", { text: s.user }), el("td", { text: fmt(s.created_at) }), el("td", { text: fmt(s.last_seen_at) }),
-        el("td", { text: origin(s) }), el("td", { text: s.mfa ? "Sim" : "Não" }),
+        el("td", { text: fmt(s.expires_at) }), el("td", { text: origin(s) }), el("td", { text: s.mfa ? "Sim" : "Não" }),
         el("td", {}, el("button", { type: "button", class: "button-secondary", text: "Encerrar", on: { click: () => act(`/api/v1/seguranca/admin/sessoes/${s.id}/encerrar`, "POST", {}, "Sessão encerrada.") } })))));
 
       const STAGE = { password: "Senha", totp: "Código 2FA", recovery: "Recuperação" };

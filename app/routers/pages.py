@@ -78,7 +78,11 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
     with Session(engine) as db:
         auth = find_auth_context(db, raw_token, settings)
         if auth is None:
-            return RedirectResponse("/login", status_code=303)
+            # Cookie presente mas sessão vencida/revogada: avisa no login e descarta os cookies velhos.
+            expired = RedirectResponse("/login?sessao=expirada", status_code=303)
+            for name in (settings.session_cookie_name, settings.csrf_cookie_name):
+                expired.delete_cookie(name, path="/")
+            return expired
         if title == "Comparador":
             return RedirectResponse("/comparador/catalogos", status_code=303)
         if auth.user.role not in MANAGERS:
@@ -253,8 +257,9 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
 
 
 @router.get("/login", response_class=HTMLResponse)
-def login_page(request: Request, senha: str = ""):
-    notice = "Senha alterada. Entre com a nova senha." if senha == "alterada" else None
+def login_page(request: Request, senha: str = "", sessao: str = ""):
+    notice = ("Senha alterada. Entre com a nova senha." if senha == "alterada"
+              else "Sua sessão terminou. Entre novamente." if sessao == "expirada" else None)
     return templates.TemplateResponse(
         request, "login.html", {"title": "Entrar", "error": None, "notice": notice}
     )
@@ -318,6 +323,7 @@ def logout_page(
     if not secrets_match(auth.login_session.csrf_hash, csrf_token):
         raise HTTPException(status_code=403, detail="Token CSRF inválido.")
     auth.login_session.revoked_at = datetime.now(timezone.utc)
+    auth.login_session.revoked_reason = "saída (logout)"
     db.commit()
     response = RedirectResponse("/login", status_code=303)
     clear_auth_cookies(response, settings)

@@ -40,12 +40,20 @@ def authenticate(db: Session, email: str, password: str) -> User | None:
     return user
 
 
+def now_utc() -> datetime:
+    """Relógio das sessões (UTC, com fuso). Separado para os testes simularem dias sem esperar."""
+    return datetime.now(timezone.utc)
+
+
 def create_login_session(db: Session, user: User, settings: Settings, *, request=None,
                          mfa_verified: bool = False) -> CreatedSession:
-    """Sessão completa, sempre com token novo (sem fixação de sessão). Só é criada depois de todas as etapas."""
+    """Sessão completa, sempre com token novo (sem fixação de sessão). Só é criada depois de todas as etapas.
+
+    Validade ABSOLUTA: expires_at = instante da autenticação completa + PRM_SESSION_TTL_HOURS (padrão 168 h).
+    Nada prolonga esse prazo (o uso só atualiza last_seen_at); só um novo login completo abre outro período."""
     raw_token = new_secret()
     raw_csrf = new_secret()
-    now = datetime.now(timezone.utc)
+    now = now_utc()
     login_session = LoginSession(
         user_id=user.id,
         token_hash=hash_secret(raw_token),
@@ -77,7 +85,8 @@ def find_auth_context(db: Session, raw_token: str | None, settings: Settings | N
     if settings is None:
         from app.config import get_settings
         settings = get_settings()
-    now = datetime.now(timezone.utc)
+    now = now_utc()
+    # Expiração conferida no servidor, a cada requisição (o cookie expirar no navegador não basta).
     row = db.execute(
         select(User, LoginSession)
         .join(LoginSession, LoginSession.user_id == User.id)

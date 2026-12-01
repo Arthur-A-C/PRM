@@ -51,7 +51,9 @@ x-environment: &environment
   # Central de Segurança (docs/SEGURANCA_2FA.md). A API e os workers de loja precisam do mesmo modo.
   PRM_STORE_STRONG_AUTH: ${PRM_STORE_STRONG_AUTH:-audit}
   PRM_STORE_AUTHORIZATION_HOURS: ${PRM_STORE_AUTHORIZATION_HOURS:-12}
-  PRM_SESSION_IDLE_MINUTES: ${PRM_SESSION_IDLE_MINUTES:-240}
+  # Sessão: 7 dias corridos, absolutos, a partir do login completo; sem expiração por inatividade (0).
+  PRM_SESSION_TTL_HOURS: ${PRM_SESSION_TTL_HOURS:-168}
+  PRM_SESSION_IDLE_MINUTES: ${PRM_SESSION_IDLE_MINUTES:-0}
 
 # Credenciais das lojas: só api, worker-registration e worker-removal recebem.
 x-store-credentials: &store-credentials

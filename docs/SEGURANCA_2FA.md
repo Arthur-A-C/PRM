@@ -145,7 +145,8 @@ O painel nunca mostra senha, segredo TOTP, código, token ou QR Code. Também n�
 | `PRM_MFA_VALID_WINDOW` | 1 | api | Tolerância de relógio (±30 s). |
 | `PRM_MFA_RECOVERY_CODES` | 10 | api | Quantidade de códigos de recuperação. |
 | `PRM_REAUTH_MINUTES` | 10 | api | Validade da reautenticação. |
-| `PRM_SESSION_IDLE_MINUTES` | 240 | api | Inatividade da sessão (0 desliga). |
+| `PRM_SESSION_TTL_HOURS` | 168 | api | Validade **absoluta** da sessão completa (7 dias; máximo 168). |
+| `PRM_SESSION_IDLE_MINUTES` | 0 | api | Inatividade da sessão (0 desliga; antes de 01/12/2026 era 240). |
 | `PRM_STORE_STRONG_AUTH` | `audit` | api e workers de loja | `off`, `audit` ou `enforce`. |
 | `PRM_STORE_AUTHORIZATION_HOURS` | 12 | api | Validade da autorização usada pelo worker. |
 
@@ -209,3 +210,27 @@ Nenhuma conta tem exceção permanente. O que impede bloqueio acidental são as 
    - Com a versão anterior, quem tem 2FA entra só com senha. O dado continua guardado e volta a valer quando a versão nova retornar.
    - Antes do rollback, encerre as sessões criadas depois do deploy para que nenhuma sessão nova continue aberta: `UPDATE sessions SET revoked_at=now() WHERE created_at > '<deploy>' AND revoked_at IS NULL`.
 2. **Remover o esquema (só se necessário):** `alembic downgrade 20261117_0026`. Isso apaga os cadastros de 2FA, então só é feito depois de exportar o que for necessário.
+
+
+## 10. Sessões de 7 dias (desde 01/12/2026)
+
+- **Validade absoluta de 168 h** a partir da autenticação completa (senha e, se houver, código do Authenticator):
+  `sessions.expires_at = instante do login + 168 h`, em UTC, conferido no servidor a cada requisição. O uso não
+  prolonga o prazo; só um novo login completo abre outro período de 7 dias. Ao vencer, a próxima requisição vai
+  para `/login?sessao=expirada` (páginas) ou recebe 401 (API; o front-end leva ao login).
+- **Cookies persistentes** (`Max-Age=604800`): a sessão sobrevive ao fechar o navegador e ao reiniciar o computador
+  ou a API (fica no PostgreSQL). Continuam `Secure`, `HttpOnly` (sessão), `SameSite=Lax`, CSRF por token, token novo
+  a cada login (sem fixação). O navegador guarda só identificadores aleatórios; o banco guarda só o hash deles.
+- **Etapa intermediária curta**: o desafio do código (cookie `prm_mfa`) continua valendo 5 min.
+- **Sem expiração por inatividade** (`PRM_SESSION_IDLE_MINUTES=0`), para o funcionário não precisar entrar de novo
+  todo dia. Para voltar a exigir login após inatividade, defina os minutos (máximo 10080).
+- **Revogação imediata** antes dos 7 dias: Sair; "Encerrar as outras sessões"; encerramento pela administração;
+  conta desativada; troca de senha (encerra todas); ativação, troca ou desativação do 2FA (encerra as outras);
+  redefinição do 2FA pela administração (encerra todas). Sessão revogada ou vencida nunca volta a valer.
+- **7 dias não é autenticação recente**: ações sensíveis (códigos de recuperação, desativar 2FA, administração,
+  autorizações de loja) continuam pedindo senha (e código) dos últimos `PRM_REAUTH_MINUTES` (10 min).
+- **Risco em computador compartilhado**: quem usar o mesmo navegador nos 7 dias entra na conta. Nesses computadores,
+  use sempre **Sair** (menu do usuário) ao terminar, ou uma janela anônima. Em caso de dúvida, "Encerrar as outras
+  sessões" em Minha segurança, ou peça a um gestor para encerrar na Central de Segurança.
+- **Onde ver o vencimento**: Minha segurança → Sessões abertas (coluna "Expira em") e Central de Segurança →
+  Sessões ativas (todas as da organização). Nenhum token é exibido.

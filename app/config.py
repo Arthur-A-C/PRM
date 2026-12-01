@@ -52,7 +52,8 @@ class Settings(BaseSettings):
     session_cookie_name: str = "prm_session"
     csrf_cookie_name: str = "prm_csrf"
     session_cookie_secure: bool = False
-    session_ttl_hours: int = Field(default=12, ge=1, le=168)
+    # Validade absoluta da sessão completa (login + 2FA): 168 h = 7 dias corridos; não é renovada pelo uso.
+    session_ttl_hours: int = Field(default=168, ge=1, le=168)
     organization_name: str = "Organização PRM"
     organization_timezone: str = "America/Sao_Paulo"
     max_upload_mib: int = Field(default=20, ge=1, le=100)
@@ -116,7 +117,9 @@ class Settings(BaseSettings):
     # Contas antigas com senha abaixo do mínimo: o login correto não abre sessão e leva à troca obrigatória.
     enforce_password_policy_on_login: bool = True
     # Sessões: expiração por inatividade (0 = desligada); o limite máximo continua session_ttl_hours.
-    session_idle_minutes: int = Field(default=240, ge=0, le=10080)
+    # Desligada por padrão: o funcionário fica conectado até 7 dias no mesmo navegador (decisão de 01/12/2026).
+    # Em computador compartilhado, use "Sair"; para voltar a exigir login após inatividade, defina minutos aqui.
+    session_idle_minutes: int = Field(default=0, ge=0, le=10080)
     # --- Central de Segurança / 2FA (TOTP RFC 6238); ver docs/SEGURANCA_2FA.md ---------------------------------
     # Disponibiliza a ativação voluntária do 2FA. Desligar NÃO desativa o 2FA de quem já o ativou.
     mfa_enabled: bool = False
