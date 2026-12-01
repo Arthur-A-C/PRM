@@ -52,3 +52,6 @@ data/fotos/
 !docker/*.sql
 # Docker secrets locais (chaves do 2FA etc.): nunca no Git
 secrets/
+# Cópias cifradas da chave do 2FA (cofre_chave_2fa.ps1): nunca no Git
+*.prmkey
+*.dpapi
