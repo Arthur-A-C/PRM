@@ -215,6 +215,34 @@ def test_password_change_requires_current_password_and_revokes_sessions(db) -> N
     assert all(s.revoked_at is not None for s in db.scalars(select(LoginSession)).all())
 
 
+def test_password_change_errors_explain_the_reason_and_keep_only_the_email(db) -> None:
+    client = client_from("10.0.0.4")
+    form = {"email": "ana@empresa.com", "current_password": STRONG, "new_password": "outra-frase-bem-longa",
+            "confirm_password": "outra-frase-bem-longa"}
+    cases = (({"confirm_password": "diferente-de-proposito"}, "A confirmação não confere com a nova senha."),
+             ({"new_password": STRONG, "confirm_password": STRONG}, "A nova senha precisa ser diferente da atual."),
+             ({"new_password": "curta-11ch", "confirm_password": "curta-11ch"}, "A senha deve ter entre 12 e 1024"),
+             ({"new_password": "a" * 13 + "b", "confirm_password": "a" * 13 + "b"}, "A senha é repetitiva demais."))
+    for change, message in cases:
+        page = client.post("/conta/senha", data={**form, **change}, follow_redirects=False)
+        assert page.status_code == 422 and message in page.text
+        assert 'value="ana@empresa.com"' in page.text and STRONG not in page.text
+        assert change.get("new_password", "outra-frase-bem-longa") not in page.text
+    # Campo ausente: página com mensagem, não JSON do FastAPI.
+    missing = client.post("/conta/senha", data={"email": "ana@empresa.com", "current_password": STRONG,
+                                                "new_password": "outra-frase-bem-longa"}, follow_redirects=False)
+    assert missing.status_code == 422 and "text/html" in missing.headers["content-type"]
+    assert "A confirmação não confere com a nova senha." in missing.text
+    blank = client.post("/conta/senha", data={}, follow_redirects=False)
+    assert blank.status_code == 422 and "Informe o e-mail e a senha atual." in blank.text
+    # O e-mail devolvido é escapado.
+    evil = client.post("/conta/senha", data={**form, "email": '"><script>x</script>', "current_password": "errada"},
+                       follow_redirects=False)
+    assert evil.status_code == 401 and "<script>x</script>" not in evil.text
+    user = db.scalar(select(User).where(User.email == "ana@empresa.com"))
+    assert verify_password(user.password_hash, STRONG)  # nada foi alterado
+
+
 def test_failed_password_changes_count_towards_the_login_limit(db) -> None:
     client = client_from("10.0.0.3")
     form = {"email": "ana@empresa.com", "current_password": "errada", "new_password": "outra-frase-bem-longa",
