@@ -215,6 +215,38 @@ def test_recovery_code_is_single_use(env):
     assert notices and notices[0].notify
 
 
+def test_regenerate_codes_and_self_disable_need_recent_password_and_code(env):
+    db, people, clock = env
+    c = logged("gestora@empresa.test")
+    secret, old_codes = enroll(c, clock)
+    new_codes = c.post("/api/v1/seguranca/2fa/codigos", headers=csrf(c)).json()["recovery_codes"]
+    assert len(new_codes) == 10 and not set(new_codes) & set(old_codes)
+    assert mfa.remaining_recovery_codes(db, people["gestora"].id) == 10
+    for attempt, expected in ((old_codes[1], 401), (new_codes[1], 200)):  # os antigos deixam de valer
+        other = client("10.0.0.6")
+        login(other, "gestora@empresa.test")
+        assert other.post("/api/v1/auth/login/2fa", json={"code": attempt}).status_code == expected
+    # A tela mostra só a quantidade restante, nunca os códigos já emitidos.
+    me = c.get("/api/v1/seguranca/minha-conta").text
+    assert not any(code in me for code in new_codes) and secret not in me
+    # Fora da janela de reautenticação: desativar exige senha E código.
+    for row in db.scalars(select(LoginSession).where(LoginSession.user_id == people["gestora"].id)):
+        row.reauth_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db.commit()
+    assert c.post("/api/v1/seguranca/2fa/desativar", headers=csrf(c)).status_code == 401
+    assert c.post("/api/v1/seguranca/reautenticar", json={"password": PASSWORD}, headers=csrf(c)).status_code == 401
+    clock.tick()
+    ok = c.post("/api/v1/seguranca/reautenticar", json={"password": PASSWORD, "code": code_for(secret, clock)},
+                headers=csrf(c))
+    assert ok.status_code == 200
+    assert c.post("/api/v1/seguranca/2fa/desativar").status_code == 403  # sem CSRF
+    assert c.post("/api/v1/seguranca/2fa/desativar", headers=csrf(c)).status_code == 200
+    assert not mfa.is_enabled(db, people["gestora"].id)
+    assert login(client("10.0.0.7"), "gestora@empresa.test").json().get("mfa_required") is not True
+    events = {e.event for e in db.scalars(select(SecurityEvent))}
+    assert {"mfa_recovery_regenerated", "mfa_disabled"} <= events
+
+
 # --- login em duas etapas ----------------------------------------------------------------------------------
 
 def test_incomplete_login_has_no_access_anywhere(env):
