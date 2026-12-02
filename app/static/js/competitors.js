@@ -26,7 +26,7 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
   const api = '/api/v1/comercial';
   const csrf = () => document.querySelector('[name=csrf_token]')?.value || '';
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
-  let cfg, list = [], current = null, page = 1, selected = new Map(), poll = null, lastTaskProducts = [];
+  let cfg, list = [], current = null, page = 1, selected = new Map(), poll = null, pollTicks = 0, lastTaskProducts = [];
 
   async function call(path, method = 'GET', body) {
     const response = await fetch(api + path, {method, credentials: 'same-origin', headers: {'X-CSRF-Token': csrf(), ...(body ? {'Content-Type': 'application/json'} : {})}, body: body ? JSON.stringify(body) : undefined});
@@ -67,6 +67,7 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
     const site = q('[data-cmp-detail-site]'); site.textContent = current.base_url; site.href = cmpSafeImage(current.base_url) || '#';
     q('[data-cmp-edit]').hidden = !cfg.manager; const collect = q('[data-cmp-collect]'); collect.hidden = !cfg.manager; collect.disabled = current.running || !current.active;
     collect.textContent = current.running ? 'Coleta em andamento…' : 'Coletar produtos agora';
+    const stop = q('[data-cmp-cancel]'); stop.hidden = !(cfg.manager && current.running && current.last_search); stop.disabled = false;
     q('[data-cmp-export]').href = '/exportacoes?conjunto=radar_produtos&concorrente=' + encodeURIComponent(current.id);
     const status = q('[data-cmp-status]'); status.replaceChildren();
     const s = current.last_search;
@@ -100,7 +101,7 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
       }
     } else status.append(el('small', 'Nenhuma coleta ainda. ' + (cfg.manager ? 'Use “Coletar produtos agora”.' : 'Um gestor inicia a coleta.'), 'cmp-limitation'));
     if (current.paused_until) status.append(el('small', 'Fonte em espera até ' + when(current.paused_until) + ' (o site pediu pausa).', 'cmp-limitation'));
-    clearInterval(poll); if (current.running) poll = setInterval(async () => { await loadCompetitors(); if (!current.running) { clearInterval(poll); await loadProducts(); say('Coleta concluída.', 'success'); } }, 6000);
+    clearInterval(poll); if (current.running) poll = setInterval(async () => { await loadCompetitors(); if (!current.running) { clearInterval(poll); await loadProducts(); say('Coleta concluída.', 'success'); } else if (++pollTicks % 5 === 0) await loadProducts(); }, 6000);
   }
   async function openCompetitor(id) {
     const detail = await call('/concorrentes/' + id); current = detail; page = 1;
@@ -311,14 +312,25 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
   }
   async function collect() {
     const button = q('[data-cmp-collect]'); button.disabled = true;
-    try { const s = await call(`/concorrentes/${current.id}/coletas`, 'POST', {max_products: cfg.max_products}); say(s.created ? 'Coleta iniciada. O worker do Radar visita as páginas públicas respeitando os limites do site.' : 'Já existe uma coleta igual em andamento.', 'success'); await openCompetitor(current.id); }
+    // Sem max_products: a coleta lê o site inteiro (todos os produtos publicados), respeitando robots.txt e intervalos.
+    try { const s = await call(`/concorrentes/${current.id}/coletas`, 'POST', {}); say(s.created ? `Coleta do site inteiro iniciada. O worker do Radar visita as páginas públicas respeitando os limites do site; sites grandes levam de minutos a horas (máximo ${Math.round((cfg.max_collect_minutes || 480) / 60)} h). Os produtos aparecem enquanto a coleta anda.` : 'Já existe uma coleta igual em andamento.', 'success'); await openCompetitor(current.id); }
     catch (problem) { say(problem.message, 'error'); button.disabled = false; }
+  }
+  async function stopCollect() {
+    const s = current && current.last_search; if (!s) return;
+    const button = q('[data-cmp-cancel]'); button.disabled = true;
+    try {
+      const response = await fetch(`/api/v1/radar/searches/${s.id}/cancel`, {method: 'POST', credentials: 'same-origin', headers: {'X-CSRF-Token': csrf()}});
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'Falha ' + response.status);
+      say('Parando a coleta: os produtos já encontrados ficam salvos.', 'success'); await loadCompetitors();
+    } catch (problem) { say(problem.message, 'error'); button.disabled = false; }
   }
 
   async function init() {
     cfg = await call('/config');
     q('[data-cmp-new]').hidden = !cfg.manager; q('[data-cmp-new]').onclick = () => openSource();
-    q('[data-cmp-edit]').onclick = () => openSource(current); q('[data-cmp-collect]').onclick = collect;
+    q('[data-cmp-edit]').onclick = () => openSource(current); q('[data-cmp-collect]').onclick = collect; q('[data-cmp-cancel]').onclick = stopCollect;
     q('[data-cmp-apply]').onclick = () => { page = 1; loadProducts().catch(e => say(e.message, 'error')); };
     q('[data-cmp-q]').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); q('[data-cmp-apply]').click(); } });
     q('[data-cmp-send]').onclick = openTask; q('[data-cmp-clear]').onclick = () => { selected.clear(); selectionBar(); };

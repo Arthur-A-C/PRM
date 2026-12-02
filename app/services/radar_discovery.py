@@ -1,4 +1,5 @@
 """Modular, bounded public-web discovery providers for Product Radar."""
+import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -65,7 +66,16 @@ DROP_ROBOTS = "bloqueada pelo robots.txt do site"
 DROP_REDIRECT = "redirecionou para outro site"
 DROP_NOT_PRODUCT = "página sem dados de produto (listagem, institucional ou arquivo)"
 DROP_CRITERIA = "produto fora da palavra-chave da coleta"
-MAX_CHILD_SITEMAPS = 6
+MAX_CHILD_SITEMAPS = 6          # pesquisa comum: poucos sitemaps filhos
+MAX_CHILD_SITEMAPS_FULL = 60    # coleta do site inteiro (concorrente): todos os sitemaps de produto do idioma principal
+MAX_SITEMAP_URLS = 5000
+MAX_SITEMAP_URLS_FULL = 60000
+LOCALE_PREFIX = re.compile(r"^/[a-z]{2}(?:[-_][a-z]{2})?/", re.I)
+
+
+def is_localized(url):
+    """/es/..., /pt-br/...: cópia traduzida do mesmo catálogo (Shopify Markets, WPML). Repetiria os produtos."""
+    return bool(LOCALE_PREFIX.match(urlsplit(url).path))
 
 
 def _read_response(response, max_bytes, deadline=None, clock=time.monotonic):
@@ -149,8 +159,10 @@ class ConfiguredSiteProvider:
         urls = [canonical_url(node.text or "", source.base_url) for node in root.iter() if node.tag.rsplit("}", 1)[-1] == "loc"]
         return root.tag.rsplit("}", 1)[-1], [u for u in urls if u and same_site(u, site_host(urlsplit(source.base_url).hostname))]
 
-    def _sitemap_urls(self, client, source, robots, notes=None, delay=0.0):
+    def _sitemap_urls(self, client, source, robots, notes=None, delay=0.0, full=False):
         notes = [] if notes is None else notes
+        max_children = MAX_CHILD_SITEMAPS_FULL if full else MAX_CHILD_SITEMAPS
+        max_urls = MAX_SITEMAP_URLS_FULL if full else MAX_SITEMAP_URLS
         configured = list((source.config or {}).get("seed_urls") or [])[:250]
         if configured:
             notes.append(f"{len(configured)} URL(s) de catálogo informada(s) no cadastro do concorrente.")
@@ -160,11 +172,16 @@ class ConfiguredSiteProvider:
             kind, urls = self._read_sitemap(client, sitemap, source)
             if kind == "sitemapindex" and urls:
                 # Índice de sitemaps (Shopify, WordPress/Yoast, Magento...): as URLs são OUTROS sitemaps, não páginas.
-                # Lê primeiro os de produto e os do idioma principal (caminho mais curto), no máximo MAX_CHILD_SITEMAPS.
-                children = sorted(urls, key=lambda u: (not any(h in u.lower() for h in ("product", "produto")),
-                                                       urlsplit(u).path.count("/"), u))
+                # Lê primeiro os de produto e os do idioma principal (caminho mais curto). Cópias traduzidas (/es/, /ru/)
+                # ficam de fora quando existe o sitemap do idioma principal: seriam os mesmos produtos de novo.
+                is_product = lambda u: any(h in u.lower() for h in ("product", "produto"))
+                children = sorted(urls, key=lambda u: (not is_product(u), urlsplit(u).path.count("/"), u))
+                if any(not is_localized(u) for u in children):
+                    children = [u for u in children if not is_localized(u)]
+                if full and any(is_product(u) for u in children):
+                    children = [u for u in children if is_product(u)]   # site inteiro = todos os sitemaps de produto
                 pages, known, read = [], set(), 0
-                for child in children[:MAX_CHILD_SITEMAPS]:
+                for child in children[:max_children]:
                     if robots and not robots.can_fetch(USER_AGENT, child): continue
                     if read and delay: self.sleeper(delay)
                     try:
@@ -175,13 +192,13 @@ class ConfiguredSiteProvider:
                     if child_kind == "urlset":
                         for u in found:
                             if u not in known: known.add(u); pages.append(u)
-                    if len(pages) >= 5000: break
+                    if len(pages) >= max_urls: break
                 notes.append(f"Sitemap é um índice com {len(urls)} sitemap(s); {read} lido(s), produtos primeiro: "
                              f"{len(pages)} página(s) encontrada(s).")
-                if pages: return pages[:5000]
+                if pages: return pages[:max_urls]
             elif urls:
                 notes.append(f"Sitemap lido: {len(urls)} página(s) encontrada(s).")
-                return urls[:5000]
+                return urls[:max_urls]
         except RateLimited:
             raise
         except (ET.ParseError, DiscoveryError, Blocked):
@@ -230,16 +247,26 @@ class ConfiguredSiteProvider:
             if adapter:
                 return self._catalog(client, source, criteria, limit, cancelled, robots, max(delay, 1.0), adapter, result,
                                      deadline)
-            candidates = self._sitemap_urls(client, source, robots, result.notes, delay)
+            # Coleta do site inteiro (Web Scraping de Concorrentes): todos os produtos que o site publica, até o limite
+            # de produtos e o tempo máximo da coleta; o rastreamento segue links por todo o site (não só um nível).
+            full = bool((criteria or {}).get("full_site"))
+            candidates = self._sitemap_urls(client, source, robots, result.notes, delay, full=full)
             # Concorrente (Web Scraping de Concorrentes): as URLs de catálogo informadas são listagens; os links de produto
             # dessas páginas entram na fila (um nível, mesmo site, mesmo orçamento de páginas, robots.txt em cada URL).
-            follow = bool((source.config or {}).get("follow_links"))
+            follow = bool((source.config or {}).get("follow_links")) or full
             seeded = follow and bool((source.config or {}).get("seed_urls"))
             hints = [u for u in candidates if any(h in urlsplit(u).path.lower() for h in PRODUCT_PATH_HINTS)]
             candidates = candidates if seeded else (hints or candidates)
+            if full and not seeded:
+                # Sitemap com produtos: só as páginas de produto (sem traduções). Sem sitemap: a página inicial é a
+                # semente e o rastreamento percorre listagens, categorias e paginação atrás dos produtos.
+                main = [u for u in candidates if not is_localized(u)]
+                candidates = main or candidates
             seen = set()
-            budget = min(250, max(20, limit * 6))
+            budget = max(len(candidates), limit * 3) if full else min(250, max(20, limit * 6))
+            budget = min(budget, MAX_SITEMAP_URLS_FULL)
             queue = list(candidates[:budget])
+            queued = set(queue)
             if candidates:
                 result.notes.append(f"{len(queue)} página(s) na fila (limite de {budget} por coleta"
                                     + (f"; {len(hints)} com cara de produto" if hints and not seeded else "") + ").")
@@ -270,12 +297,13 @@ class ConfiguredSiteProvider:
                     product = extract_product(final, body, source.name)
                     if product and matches_criteria(product, criteria): result.products.append(product)
                     else: result.drop(DROP_CRITERIA if product else DROP_NOT_PRODUCT, url)
-                    if follow and not product and origin not in harvested:
+                    if follow and not product and (full or origin not in harvested):
                         host = site_host(urlsplit(base).hostname)
-                        links = [u for u in page_links(final, body) if same_site(u, host) and u not in seen and u not in queue]
+                        links = [u for u in page_links(final, body) if same_site(u, host) and u not in seen
+                                 and u not in queued and not (full and is_localized(u))]
                         links.sort(key=lambda u: not any(h in urlsplit(u).path.lower() for h in PRODUCT_PATH_HINTS))
                         for link in links[:max(0, budget - len(queue))]:
-                            queue.append(link); harvested.add(link)
+                            queue.append(link); queued.add(link); harvested.add(link)
                 except RateLimited:
                     raise
                 except (DiscoveryError, Blocked) as exc:

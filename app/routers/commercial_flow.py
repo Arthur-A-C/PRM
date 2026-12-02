@@ -45,7 +45,8 @@ class CompetitorInput(Strict):
 
 class CollectInput(Strict):
     keyword: str = Field(default="", max_length=120)
-    max_products: int = Field(default=50, ge=1, le=50)
+    # Omitido = site inteiro (todos os produtos, até competitor_max_products). Mantido para chamadas antigas.
+    max_products: int | None = Field(default=None, ge=1, le=60000)
 
 
 class TasksInput(Strict):
@@ -82,7 +83,8 @@ def _source_values(body):
 @router.get("/config")
 def config(db: DbSession, auth: CurrentAuth, settings: AppSettings):
     users = db.scalars(select(User).where(User.organization_id == auth.user.organization_id, User.active.is_(True)).order_by(User.name))
-    return {"manager": auth.user.role in MANAGERS, "user_id": str(auth.user.id), "max_products": settings.radar_max_products,
+    return {"manager": auth.user.role in MANAGERS, "user_id": str(auth.user.id), "max_products": settings.competitor_max_products,
+            "max_collect_minutes": settings.competitor_max_search_seconds // 60,
             "max_products_per_request": flow.MAX_PRODUCTS_PER_REQUEST, "max_tasks_per_request": flow.MAX_TASKS_PER_REQUEST,
             "users": [{"id": str(u.id), "name": u.name} for u in users if auth.user.role in MANAGERS or u.id == auth.user.id],
             "brave_used": False}
@@ -145,12 +147,13 @@ def collect(identifier: uuid.UUID, body: CollectInput, db: DbSession, auth: Curr
     require_management(auth.user)
     value = flow.competitor_scope(db, auth.user.organization_id, identifier)
     if not value.active: raise HTTPException(409, "Reative o concorrente antes de coletar.")
-    if body.max_products > settings.radar_max_products:
-        raise HTTPException(422, f"Limite de {settings.radar_max_products} produtos por coleta.")
+    limit = settings.competitor_max_products
+    if body.max_products is not None and body.max_products > limit:
+        raise HTTPException(422, f"Limite de {limit} produtos por coleta.")
     criteria = {"mode": "sites", "competitor": True, "segment": "", "category": "", "keyword": body.keyword, "brand": "",
                 "region": value.region or "Brasil", "automatic_catalog": False, "use_ai": False, "segments": [],
-                "strategy": "mixed", "full_catalog": False}
-    try: search, created = radar_service.create_search(db, auth.user, criteria, [value.id], body.max_products)
+                "strategy": "mixed", "full_catalog": False, "full_site": True}
+    try: search, created = radar_service.create_search(db, auth.user, criteria, [value.id], body.max_products or limit)
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
     return {**flow.serialize_search_brief(search), "created": created}
 

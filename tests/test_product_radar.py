@@ -16,7 +16,7 @@ from app.db import get_db_session
 from app.dependencies import get_current_auth, require_module_access
 from app.models.identity import LoginSession, Organization, User
 from app.models.product_radar import RADAR_MODELS, RadarEvidence, RadarProduct, RadarSearch, RadarSource
-from app.routers import product_radar
+from app.routers import commercial_flow, product_radar
 from app.services import radar_service
 from app.services.radar_compare import classify
 from app.services.radar_discovery import ConfiguredSiteProvider, DiscoveryResult
@@ -46,6 +46,7 @@ def radar_db():
 @pytest.fixture
 def radar_api(radar_db):
     app = FastAPI(); app.include_router(product_radar.router, dependencies=[Depends(require_module_access)])
+    app.include_router(commercial_flow.router, dependencies=[Depends(require_module_access)])
     auth = SimpleNamespace(user=radar_db.user, login_session=SimpleNamespace(csrf_hash=hash_secret("csrf")))
     app.dependency_overrides[get_current_auth] = lambda: auth
     app.dependency_overrides[get_db_session] = lambda: radar_db.db
@@ -155,12 +156,54 @@ def test_configured_provider_expands_sitemap_index_and_explains_discards():
     provider.progress = lambda result, url: seen.append((result.pages, url))
     source = SimpleNamespace(base_url="https://loja.example", name="Loja", config={}, rate_limit_seconds=0)
     result = provider.discover(source, {}, 10)
-    assert fetched.index("/sitemap_products_1.xml") < fetched.index("/es/sitemap_products_1.xml")  # produtos, idioma principal
+    assert "/sitemap_products_1.xml" in fetched and "/es/sitemap_products_1.xml" not in fetched  # sem cópia traduzida
     assert [p["part_number"] for p in result.products] == ["PX-10"] and result.pages == 2
     assert result.reasons == {"página sem dados de produto (listagem, institucional ou arquivo)":
                               {"count": 1, "examples": ["https://loja.example/products/sobre"]}}
     assert any("índice com 3 sitemap(s)" in n for n in result.notes) and any("na fila" in n for n in result.notes)
     assert seen and seen[-1][0] == 2  # progresso ao vivo chega à tela
+
+
+def test_full_site_collection_reads_every_product_sitemap_without_translations():
+    """Concorrente: cada coleta lê o site inteiro. Todos os sitemaps de produto do idioma principal, nenhuma cópia /es/."""
+    index = "<sitemapindex>" + "".join(f"<sitemap><loc>https://loja.example/{p}</loc></sitemap>" for p in (
+        "sitemap_pages_1.xml", "es/sitemap_products_1.xml", "sitemap_products_1.xml", "sitemap_products_2.xml")) + "</sitemapindex>"
+    def urlset(paths): return "<urlset>" + "".join(f"<url><loc>https://loja.example{p}</loc></url>" for p in paths) + "</urlset>"
+    first = [f"/products/a{i}" for i in range(200)]
+    second = [f"/products/b{i}" for i in range(150)]
+    fetched = []
+
+    def handler(request):
+        path = request.url.path; fetched.append(path)
+        if path == "/robots.txt": return httpx.Response(200, text="User-agent: *\nAllow: /")
+        if path == "/sitemap.xml": return httpx.Response(200, text=index)
+        if path == "/sitemap_products_1.xml": return httpx.Response(200, text=urlset(first))
+        if path == "/sitemap_products_2.xml": return httpx.Response(200, text=urlset(second))
+        if path.startswith("/products/"): return httpx.Response(200, text=jsonld_page(name="Item " + path[10:], sku="PX-" + path[10:]))
+        return httpx.Response(200, text=urlset(["/es/products/a1"]))
+    source = SimpleNamespace(base_url="https://loja.example", name="Loja", rate_limit_seconds=0,
+                             config={"seed_urls": [], "follow_links": True})
+    result = provider_with(handler).discover(source, {"full_site": True}, 20000)
+    assert len(result.products) == 350 and result.pages == 350
+    assert "/es/sitemap_products_1.xml" not in fetched and "/sitemap_pages_1.xml" not in fetched
+    assert not any(p.startswith("/es/") for p in fetched)
+
+
+def test_full_site_collection_without_sitemap_crawls_listings_and_pagination():
+    pages = {"/": '<a href="/categoria/clp">CLP</a><a href="/sobre">Sobre</a>',
+             "/categoria/clp": '<a href="/produto/x1">x1</a><a href="/categoria/clp?page=2">2</a>',
+             "/categoria/clp?page=2": '<a href="/produto/x2">x2</a><a href="/es/produto/x2">es</a>',
+             "/sobre": "<title>Sobre</title>"}
+
+    def handler(request):
+        path = request.url.path + (f"?{request.url.query.decode()}" if request.url.query else "")
+        if path == "/robots.txt": return httpx.Response(404)
+        if path == "/sitemap.xml": return httpx.Response(404)
+        if path.startswith("/produto/"): return httpx.Response(200, text=jsonld_page(name=path, sku="PX-" + path[-1]))
+        return httpx.Response(200, text=pages.get(path, ""), headers={"content-type": "text/html"})
+    source = SimpleNamespace(base_url="https://loja.example/", name="Loja", rate_limit_seconds=0, config={})
+    result = provider_with(handler).discover(source, {"full_site": True}, 20000)
+    assert sorted(p["source_url"] for p in result.products) == ["https://loja.example/produto/x1", "https://loja.example/produto/x2"]
 
 
 def test_configured_provider_does_not_follow_redirect_to_another_site():
@@ -273,6 +316,37 @@ def test_worker_records_live_progress_and_why_pages_were_discarded(radar_api, mo
     assert brief["discard_reasons"] == [{"reason": "página sem dados de produto (listagem, institucional ou arquivo)",
                                          "count": 1, "examples": ["https://fonte.example/sobre"]}]
     assert brief["notes"] == ["Fonte: Sitemap lido: 2 página(s) encontrada(s)."] and brief["discarded"] == 1
+
+
+def test_full_site_collection_saves_products_while_running_and_keeps_them_on_cancel(radar_api, monkeypatch):
+    source = create_source(radar_api.db, radar_api.org)
+    search, _ = radar_service.create_search(radar_api.db, radar_api.user, {"full_site": True}, [source.id], 20000)
+    monkeypatch.setattr(radar_service, "catalog_candidates", lambda *_: [])
+    saved_during_run = []
+
+    class Fake:
+        def discover(self, *_args, **_kwargs):
+            result = DiscoveryResult(pages=3)
+            for i in range(3):
+                result.products.append(extract_product(f"https://fonte.example/produto/{i}", jsonld_page(sku=f"PX-{i}"), "Fonte"))
+            self.progress(result, "")
+            saved_during_run.append(radar_api.db.scalar(select(func.count()).select_from(RadarEvidence)))
+            result.products.append(extract_product("https://fonte.example/produto/9", jsonld_page(sku="PX-9"), "Fonte"))
+            search.cancel_requested = True; radar_api.db.commit()     # gestor clicou em "Parar coleta"
+            return result
+    finished = radar_service.execute_search(radar_api.db, search.id, Settings(_env_file=None), provider_factory=Fake)
+    assert saved_during_run == [3]                       # gravados durante a coleta, antes de terminar
+    assert finished.status == "cancelled" and finished.metrics["extracted"] == 4
+    assert radar_api.db.scalar(select(func.count()).select_from(RadarEvidence)) == 4
+
+
+def test_competitor_collection_is_full_site_by_default(radar_api):
+    source = create_source(radar_api.db, radar_api.org)
+    source.config = {**source.config, "competitor": {"segment": ""}}; radar_api.db.commit()
+    response = radar_api.web.post(f"/api/v1/comercial/concorrentes/{source.id}/coletas", json={}, headers=H)
+    assert response.status_code == 202, response.text
+    search = radar_api.db.get(RadarSearch, uuid.UUID(response.json()["id"]))
+    assert search.criteria["full_site"] is True and search.max_products == Settings(_env_file=None).competitor_max_products
 
 
 def test_worker_clears_legacy_page_url_mistaken_for_image(radar_api, monkeypatch):

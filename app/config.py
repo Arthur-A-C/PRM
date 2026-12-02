@@ -172,6 +172,10 @@ class Settings(BaseSettings):
     radar_max_pages_per_domain: int = Field(default=4, ge=1, le=20)
     radar_max_domains_per_search: int = Field(default=25, ge=1, le=100)
     radar_max_search_seconds: int = Field(default=900, ge=60, le=3600)
+    # Web Scraping de Concorrentes: cada coleta lê o site inteiro (todos os produtos publicados). Limites só de
+    # segurança: um site com milhares de produtos e 3 s entre páginas leva horas; o worker do Radar fica ocupado.
+    competitor_max_products: int = Field(default=20000, ge=50, le=60000)
+    competitor_max_search_seconds: int = Field(default=8 * 3600, ge=600, le=24 * 3600)
     # Domínios nossos (lojas próprias) que nunca devem ser tratados como concorrentes; separados por vírgula.
     radar_excluded_domains: str = ""
 

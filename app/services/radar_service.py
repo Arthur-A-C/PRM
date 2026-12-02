@@ -409,14 +409,17 @@ def rerank_products(db, organization_id, limit=2000):
             "equivalents_possible": counts.get("possible", 0)}
 
 
-def _live_progress(db, search, metrics, source, interval=5.0):
+def _live_progress(db, search, metrics, source, interval=5.0, consume=None):
     """Grava o andamento da coleta enquanto ela roda (a tela consulta a cada poucos segundos): página atual,
-    páginas lidas, produtos achados e descartes até agora. No máximo uma gravação a cada ``interval`` segundos."""
+    páginas lidas, produtos achados e descartes até agora. No máximo uma gravação a cada ``interval`` segundos.
+    ``consume`` grava no banco os produtos achados até aqui: numa coleta longa (site inteiro) nada se perde se o
+    worker for reiniciado no meio, e os produtos já aparecem na tela durante a coleta."""
     last = [0.0]
 
     def report(result, url):
         if time.monotonic() - last[0] < interval and url: return
         last[0] = time.monotonic()
+        if consume: consume(result)
         metrics["live"] = {"source": source.name, "url": url[:300], "pages": result.pages, "products": len(result.products),
                            "discarded": result.discarded, "errors": len(result.errors), "notes": list(result.notes)[-3:],
                            "at": now().isoformat()}
@@ -424,7 +427,7 @@ def _live_progress(db, search, metrics, source, interval=5.0):
     return report
 
 
-def _discover_source(db, search, source, crawl_target, remaining, provider_factory, metrics, deadline=None):
+def _discover_source(db, search, source, crawl_target, remaining, provider_factory, metrics, deadline=None, consume=None):
     """Coleta páginas de UMA fonte (robots, Crawl-delay, 429, SSRF, limites ficam no provedor de coleta)."""
     paused_until = _paused_until(source)
     if paused_until and paused_until > now():
@@ -432,7 +435,7 @@ def _discover_source(db, search, source, crawl_target, remaining, provider_facto
             f"{source.name}: fonte em espera até {paused_until:%d/%m %H:%M} UTC porque o site pediu pausa.")
         return None
     provider = provider_factory()
-    try: provider.progress = _live_progress(db, search, metrics, source)
+    try: provider.progress = _live_progress(db, search, metrics, source, consume=consume)
     except AttributeError: pass  # provedores sem atributos livres (testes) seguem sem progresso ao vivo
     try:
         result = provider.discover(crawl_target, search.criteria if crawl_target is source else {}, remaining,
@@ -462,13 +465,17 @@ def _discover_source(db, search, source, crawl_target, remaining, provider_facto
     return result
 
 
-def _time_limit(metrics, settings):
+def _time_limit(metrics, settings, seconds=None):
+    seconds = seconds or settings.radar_max_search_seconds
     metrics.setdefault("limitations", []).append(
-        f"Tempo máximo da pesquisa ({settings.radar_max_search_seconds}s) atingido; resultados parciais.")
+        f"Tempo máximo da pesquisa ({seconds}s) atingido; resultados parciais.")
 
 
 def _execute_sites(db, search, settings, metrics, provider_factory, touched):
-    deadline = time.monotonic() + settings.radar_max_search_seconds
+    # Coleta do site inteiro (concorrente): prazo próprio, bem maior; pesquisas comuns seguem no limite curto.
+    full = bool((search.criteria or {}).get("full_site"))
+    seconds = settings.competitor_max_search_seconds if full else settings.radar_max_search_seconds
+    deadline = time.monotonic() + seconds
     products_seen = 0
     source_ids = [uuid.UUID(x) for x in search.criteria.get("source_ids", [])]
     sources = list(db.scalars(select(RadarSource).where(RadarSource.organization_id == search.organization_id,
@@ -477,17 +484,26 @@ def _execute_sites(db, search, settings, metrics, provider_factory, touched):
         if _cancelled(db, search) or time.monotonic() > deadline: break
         remaining = search.max_products - products_seen
         if remaining <= 0: break
-        result = _discover_source(db, search, source, source, remaining, provider_factory, metrics, deadline)
+        done = [0]   # quantos produtos desta fonte já foram gravados (durante a coleta ou no fim)
+
+        def consume(result, source=source, done=done):
+            nonlocal products_seen
+            for observed in result.products[done[0]:]:
+                if products_seen >= search.max_products: break
+                _persist_observed(db, search, source, observed, touched)
+                products_seen += 1
+            done[0] = len(result.products)
+            metrics["extracted"] = products_seen
+
+        result = _discover_source(db, search, source, source, remaining, provider_factory, metrics, deadline,
+                                  consume=consume)
         if result is None:
             search.metrics = json.loads(json.dumps(metrics, default=str)); db.commit(); continue
-        for observed in result.products:
-            if products_seen >= search.max_products or _cancelled(db, search): break
-            _persist_observed(db, search, source, observed, touched)
-            products_seen += 1
+        consume(result)   # também ao cancelar: o que já foi encontrado fica gravado
         metrics["extracted"] = products_seen
         search.metrics = json.loads(json.dumps(metrics, default=str)); db.commit()
     if time.monotonic() > deadline:
-        _time_limit(metrics, settings)
+        _time_limit(metrics, settings, seconds)
 
 
 def _discovered_source(db, search, batch, provider_code):
