@@ -22,7 +22,9 @@ SNAPSHOT_BUILD_VERSION = 2
 
 # Known companies keep the source codes used by the dashboard, CSS and filters; others get a short stable id.
 SOURCE_ALIASES = {'portwell': 'portwell', 'choice': 'choice', 'choice-tech': 'choice', 'sag': 'sag',
-                  'eco': 'eco', 'eco-automacao': 'eco', 'dimensional': 'dimensional'}
+                  'eco': 'eco', 'eco-automacao': 'eco', 'dimensional': 'dimensional',
+                  # Catálogos de fabricante vindos do Radar: mesmo código usado no Comparador (antes viravam "c<uuid>").
+                  'fabricante-sincevision': 'sincevision', 'fabricante-beasensors-asia': 'beasensors-asia'}
 
 
 def source_code(company):

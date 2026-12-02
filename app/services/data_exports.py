@@ -419,6 +419,38 @@ def _catalog_count(db, user, options):
     return 0 if query is None else _count(db, query)
 
 
+CATALOG_PREFIX = "catalogo-"
+CATALOG_FIELDS = [("source", "Catálogo"), ("sku", "SKU"), ("record_key", "Código do registro"), ("title", "Produto"),
+                  ("brand", "Marca"), ("family", "Família"), ("category", "Categoria"), ("public", "Catálogo público"),
+                  ("prices", "Preços"), ("attributes", "Atributos"), ("attribute_count", "Qtd. atributos")]
+
+
+def catalog_dataset(code, name=""):
+    """Um conjunto por catálogo da base publicada ("catalogo-<código>"): a mesma consulta de "catalogos", presa a uma fonte."""
+    fixed = lambda options: {**options, "filters": {"sources": [code]}}
+    kind_name = name or code
+    return Dataset(CATALOG_PREFIX + code, f"Catálogo — {kind_name}", "Catálogos",
+                   f"Todos os itens do catálogo {kind_name} na base publicada.", CATALOG_FIELDS,
+                   lambda db, user, options: _catalog_rows(db, user, fixed(options)),
+                   lambda db, user, options: _catalog_count(db, user, fixed(options)))
+
+
+def catalog_datasets(db, user):
+    return [catalog_dataset(code, (info or {}).get("name", "")) for code, info in catalog_sources(db, user).items()
+            if len(CATALOG_PREFIX + code) <= 40 and all(c.isalnum() or c in "-_" for c in code)]
+
+
+def dataset_for(key, db=None, user=None):
+    """Conjunto fixo (DATASETS) ou um catálogo da base publicada. Sem db/user (histórico), só o rótulo pelo código."""
+    if key in DATASETS:
+        return DATASETS[key]
+    if not str(key or "").startswith(CATALOG_PREFIX):
+        return None
+    if db is None or user is None:
+        return catalog_dataset(key[len(CATALOG_PREFIX):])
+    return next((d for d in catalog_datasets(db, user) if d.key == key), None)
+
+
 def _offers_query(db, user, options):
     from app.models import Company, Offer
     query = (select(Offer, Company).join(Company, Company.id == Offer.company_id)
@@ -588,6 +620,8 @@ def available(db, user):
                 out.append(d)
         elif _has(db, tables[d.key]):
             out.append(d)
+    if any(d.key == "catalogos" for d in out):
+        out.extend(catalog_datasets(db, user))   # um conjunto por catálogo publicado (Portwell, Choice, SinceVision...)
     return out
 
 
@@ -631,7 +665,8 @@ def normalize_request(db, user, body):
     if body.get("all"):
         if user.role not in MANAGERS:
             raise HTTPException(403, "Exportar tudo exige perfil de gestor ou desenvolvedor.")
-        items = [{"key": k, "fields": [], "filters": {}} for k in allowed]
+        # "Exportar tudo": o conjunto "catalogos" já traz todos os catálogos; os por-catálogo repetiriam as linhas.
+        items = [{"key": k, "fields": [], "filters": {}} for k in allowed if not k.startswith(CATALOG_PREFIX)]
     else:
         items = body.get("datasets") or []
     if not items:
@@ -694,7 +729,8 @@ def _supplier_filter_check(filters):
 def estimate(db, user, request):
     counts = {}
     for item in request["datasets"]:
-        dataset = DATASETS[item["key"]]
+        dataset = dataset_for(item["key"], db, user)
+        if dataset is None: raise HTTPException(409, "Catálogo não está mais na base publicada; refaça a escolha.")
         counts[item["key"]] = dataset.count(db, user, {**item, "period": request["period"]})
     return {"counts": counts, "total": sum(counts.values())}
 
@@ -786,7 +822,7 @@ def run_job(job_id, settings, session_factory=None):
                     state["rows"] += 1
                     state["datasets"][key] = state["datasets"].get(key, 0) + 1
                     if state["datasets"][key] > limit:
-                        raise OverflowError(f"{DATASETS[key].label}: acima de {limit} linhas; aplique filtros ou período.")
+                        raise OverflowError(f"{dataset_for(key).label}: acima de {limit} linhas; aplique filtros ou período.")
                     if state["rows"] % 2000 == 0 or (now() - state["last"]).total_seconds() > 5:
                         state["last"] = now()
                         with session_factory() as other:
@@ -797,7 +833,8 @@ def run_job(job_id, settings, session_factory=None):
 
             parts = []
             for item in request["datasets"]:
-                dataset = DATASETS[item["key"]]
+                dataset = dataset_for(item["key"], db, user)
+                if dataset is None: raise ValueError("Catálogo não está mais na base publicada; gere a exportação de novo.")
                 options = {**item, "period": request.get("period") or {}}
                 state["current"] = dataset.label
                 parts.append((dataset, item["fields"], dataset.rows(db, user, options), ticker(item["key"], settings.export_max_rows_per_dataset)))
@@ -820,7 +857,7 @@ def run_job(job_id, settings, session_factory=None):
                     else: _write_xlsx(part, [(dataset, fields, rows, progress)])
                     files.append(part)
                 manifest = {"gerado_em": now().astimezone(ZONE).isoformat(), "gerado_por": user.name, "organizacao": str(job.organization_id),
-                            "periodo": request.get("period") or {}, "conjuntos": [{"arquivo": f"{i['key']}.{inner}", "conjunto": DATASETS[i["key"]].label,
+                            "periodo": request.get("period") or {}, "conjuntos": [{"arquivo": f"{i['key']}.{inner}", "conjunto": dataset_for(i["key"], db, user).label,
                             "linhas": state["datasets"].get(i["key"], 0), "campos": i["fields"], "filtros": i["filters"]} for i in request["datasets"]],
                             "observacoes": "Textos começando com = + - @ recebem apóstrofo (proteção contra fórmulas). Códigos e SKUs estão como texto."}
                 with zipfile.ZipFile(work / name, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -874,7 +911,7 @@ def serialize(job, names=None):
             "sha256": job.sha256, "error": job.error, "progress": job.progress or {}, "created_at": job.created_at.isoformat() if job.created_at else None,
             "started_at": job.started_at.isoformat() if job.started_at else None, "finished_at": job.finished_at.isoformat() if job.finished_at else None,
             "expires_at": job.expires_at.isoformat() if job.expires_at else None, "estimate": (job.audit or {}).get("estimate", {}),
-            "datasets": [{"key": d["key"], "label": DATASETS[d["key"]].label if d["key"] in DATASETS else d["key"], "fields": len(d.get("fields") or []),
+            "datasets": [{"key": d["key"], "label": getattr(dataset_for(d["key"]), "label", d["key"]), "fields": len(d.get("fields") or []),
                           "filters": d.get("filters") or {}} for d in request.get("datasets") or []],
             "period": request.get("period") or {}, "all": bool(request.get("all")),
             "downloads": len((job.audit or {}).get("downloads") or []), "actor": (names or {}).get(job.actor_id, "")}
