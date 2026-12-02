@@ -97,6 +97,9 @@
 .cmp-status-line{display:flex;flex-wrap:wrap;gap:.5rem;align-items:baseline;padding:.5rem .7rem;border-radius:8px;background:var(--cc-surface-2,#f1f5f9);font-size:.85rem}
 .cmp-status-line.is-running,.cmp-status-line.is-queued{background:var(--cc-primary-soft,#eef4ff)}.cmp-status-line.is-failed{background:var(--cc-alert-soft,#fdecea)}
 .cmp-limitation{color:var(--cc-ink-3,#64748b);font-size:.78rem}
+.cmp-live-url{overflow-wrap:anywhere}
+.cmp-collect-detail{font-size:.8rem}.cmp-collect-detail summary{cursor:pointer;color:var(--cc-ink-2,#334155)}
+.cmp-reason{display:grid;gap:.1rem;margin:.35rem 0 .35rem .6rem}
 .cmp-toolbar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:flex-end;margin:.6rem 0 .8rem}
 .cmp-toolbar label{display:grid;gap:.2rem;font-size:.78rem;font-weight:600}.cmp-toolbar input[type=search]{min-width:16rem}
 .cmp-check{display:flex!important;align-items:center;gap:.45rem;font-weight:500!important}

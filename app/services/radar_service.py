@@ -409,6 +409,21 @@ def rerank_products(db, organization_id, limit=2000):
             "equivalents_possible": counts.get("possible", 0)}
 
 
+def _live_progress(db, search, metrics, source, interval=5.0):
+    """Grava o andamento da coleta enquanto ela roda (a tela consulta a cada poucos segundos): página atual,
+    páginas lidas, produtos achados e descartes até agora. No máximo uma gravação a cada ``interval`` segundos."""
+    last = [0.0]
+
+    def report(result, url):
+        if time.monotonic() - last[0] < interval and url: return
+        last[0] = time.monotonic()
+        metrics["live"] = {"source": source.name, "url": url[:300], "pages": result.pages, "products": len(result.products),
+                           "discarded": result.discarded, "errors": len(result.errors), "notes": list(result.notes)[-3:],
+                           "at": now().isoformat()}
+        search.metrics = json.loads(json.dumps(metrics, default=str)); db.commit()
+    return report
+
+
 def _discover_source(db, search, source, crawl_target, remaining, provider_factory, metrics, deadline=None):
     """Coleta páginas de UMA fonte (robots, Crawl-delay, 429, SSRF, limites ficam no provedor de coleta)."""
     paused_until = _paused_until(source)
@@ -416,15 +431,25 @@ def _discover_source(db, search, source, crawl_target, remaining, provider_facto
         metrics.setdefault("limitations", []).append(
             f"{source.name}: fonte em espera até {paused_until:%d/%m %H:%M} UTC porque o site pediu pausa.")
         return None
+    provider = provider_factory()
+    try: provider.progress = _live_progress(db, search, metrics, source)
+    except AttributeError: pass  # provedores sem atributos livres (testes) seguem sem progresso ao vivo
     try:
-        result = provider_factory().discover(crawl_target, search.criteria if crawl_target is source else {}, remaining,
-                                             cancelled=lambda: _cancelled(db, search), deadline=deadline)
+        result = provider.discover(crawl_target, search.criteria if crawl_target is source else {}, remaining,
+                                   cancelled=lambda: _cancelled(db, search), deadline=deadline)
     except Exception as exc:
+        metrics.pop("live", None)
         metrics["errors"] = metrics.get("errors", 0) + 1
         metrics.setdefault("source_errors", []).append({"source": source.name, "error": str(exc)[:240]})
         return None
+    metrics.pop("live", None)
     metrics["pages"] = metrics.get("pages", 0) + result.pages
     metrics["discarded"] = metrics.get("discarded", 0) + result.discarded
+    for reason, info in (getattr(result, "reasons", None) or {}).items():
+        entry = metrics.setdefault("discard_reasons", {}).setdefault(reason, {"count": 0, "examples": []})
+        entry["count"] += info["count"]
+        entry["examples"] = (entry["examples"] + info["examples"])[:3]
+    metrics.setdefault("notes", []).extend(f"{source.name}: {note}" for note in (getattr(result, "notes", None) or []))
     metrics["errors"] = metrics.get("errors", 0) + len(result.errors)
     metrics.setdefault("limitations", []).extend(result.limitations)
     metrics.setdefault("source_errors", []).extend(result.errors[:20])

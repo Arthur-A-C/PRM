@@ -86,7 +86,14 @@ def serialize_search_brief(search):
             "started_at": iso(search.started_at), "finished_at": iso(search.finished_at),
             "keyword": (search.criteria or {}).get("keyword", ""), "max_products": search.max_products,
             "pages": metrics.get("pages", 0), "extracted": metrics.get("extracted", 0), "errors": metrics.get("errors", 0),
-            "limitations": (metrics.get("limitations") or [])[:8], "error": search.error or ""}
+            "limitations": (metrics.get("limitations") or [])[:8], "error": search.error or "",
+            # Detalhe para a tela: o que a coleta fez, por que páginas foram descartadas e o andamento ao vivo.
+            "discarded": metrics.get("discarded", 0), "notes": (metrics.get("notes") or [])[:8],
+            "discard_reasons": [{"reason": reason, "count": info.get("count", 0), "examples": (info.get("examples") or [])[:3]}
+                                for reason, info in sorted((metrics.get("discard_reasons") or {}).items(),
+                                                           key=lambda item: -item[1].get("count", 0))][:8],
+            "source_errors": (metrics.get("source_errors") or [])[:5],
+            "live": metrics.get("live") if search.status in ("queued", "running") else None}
 
 
 def serialize_competitor(source, stats=None, searches=()):

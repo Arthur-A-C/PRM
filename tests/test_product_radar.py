@@ -133,6 +133,36 @@ def test_configured_provider_reads_robots_sitemap_and_product_without_general_se
     assert result.pages == 1 and len(result.products) == 1 and result.products[0]["part_number"] == "PX-10"
 
 
+def test_configured_provider_expands_sitemap_index_and_explains_discards():
+    """Shopify/Yoast publicam /sitemap.xml como ÍNDICE: as URLs são outros sitemaps. Antes eram lidas como páginas
+    e tudo era descartado sem explicação (0 produtos)."""
+    index = ("<sitemapindex><sitemap><loc>https://loja.example/sitemap_blogs_1.xml</loc></sitemap>"
+             "<sitemap><loc>https://loja.example/es/sitemap_products_1.xml</loc></sitemap>"
+             "<sitemap><loc>https://loja.example/sitemap_products_1.xml</loc></sitemap></sitemapindex>")
+    products = ("<urlset><url><loc>https://loja.example/products/x</loc></url>"
+                "<url><loc>https://loja.example/products/sobre</loc></url></urlset>")
+    fetched = []
+
+    def handler(request):
+        fetched.append(request.url.path)
+        paths = {"/robots.txt": "User-agent: *\nAllow: /", "/sitemap.xml": index, "/sitemap_products_1.xml": products,
+                 "/es/sitemap_products_1.xml": products, "/sitemap_blogs_1.xml": "<urlset></urlset>",
+                 "/products/x": jsonld_page(), "/products/sobre": "<title>Sobre</title><h1>Sobre nós</h1>"}
+        return httpx.Response(200, text=paths.get(request.url.path, ""), headers={"content-type": "text/html"})
+    settings = Settings(_env_file=None, radar_fetch_timeout_seconds=5)
+    provider = ConfiguredSiteProvider(settings, transport=httpx.MockTransport(handler), guard=lambda u: u, sleeper=lambda _: None)
+    seen = []
+    provider.progress = lambda result, url: seen.append((result.pages, url))
+    source = SimpleNamespace(base_url="https://loja.example", name="Loja", config={}, rate_limit_seconds=0)
+    result = provider.discover(source, {}, 10)
+    assert fetched.index("/sitemap_products_1.xml") < fetched.index("/es/sitemap_products_1.xml")  # produtos, idioma principal
+    assert [p["part_number"] for p in result.products] == ["PX-10"] and result.pages == 2
+    assert result.reasons == {"página sem dados de produto (listagem, institucional ou arquivo)":
+                              {"count": 1, "examples": ["https://loja.example/products/sobre"]}}
+    assert any("índice com 3 sitemap(s)" in n for n in result.notes) and any("na fila" in n for n in result.notes)
+    assert seen and seen[-1][0] == 2  # progresso ao vivo chega à tela
+
+
 def test_configured_provider_does_not_follow_redirect_to_another_site():
     def handler(request):
         if request.url.path == "/robots.txt": return httpx.Response(404)
@@ -221,6 +251,28 @@ def test_worker_persists_discovery_deduplicates_and_never_calls_ai_or_store(rada
     radar_service.execute_search(radar_api.db, second.id, Settings(_env_file=None), provider_factory=Fake)
     assert radar_api.db.scalar(select(func.count()).select_from(RadarProduct)) == 1
     assert radar_api.db.scalar(select(func.count()).select_from(RadarEvidence)) == 2
+
+
+def test_worker_records_live_progress_and_why_pages_were_discarded(radar_api, monkeypatch):
+    from app.services.commercial_flow import serialize_search_brief
+    source = create_source(radar_api.db, radar_api.org)
+    search, _ = radar_service.create_search(radar_api.db, radar_api.user, {}, [source.id], 10)
+    live = []
+
+    class Fake:
+        def discover(self, *_args, **_kwargs):
+            result = DiscoveryResult(pages=2, notes=["Sitemap lido: 2 página(s) encontrada(s)."])
+            result.drop("página sem dados de produto (listagem, institucional ou arquivo)", "https://fonte.example/sobre")
+            self.progress(result, "https://fonte.example/sobre")  # o worker grava o andamento no meio da coleta
+            radar_api.db.refresh(search); live.append(serialize_search_brief(search)["live"])
+            return result
+    finished = radar_service.execute_search(radar_api.db, search.id, Settings(_env_file=None), provider_factory=Fake)
+    assert live[0]["url"] == "https://fonte.example/sobre" and live[0]["pages"] == 2 and live[0]["discarded"] == 1
+    brief = serialize_search_brief(finished)
+    assert finished.status == "completed" and brief["live"] is None and "live" not in finished.metrics
+    assert brief["discard_reasons"] == [{"reason": "página sem dados de produto (listagem, institucional ou arquivo)",
+                                         "count": 1, "examples": ["https://fonte.example/sobre"]}]
+    assert brief["notes"] == ["Fonte: Sitemap lido: 2 página(s) encontrada(s)."] and brief["discarded"] == 1
 
 
 def test_worker_clears_legacy_page_url_mistaken_for_image(radar_api, monkeypatch):

@@ -49,6 +49,23 @@ class DiscoveryResult:
     limitations: list = field(default_factory=list)
     pause_seconds: int | None = None
     catalog: dict | None = None          # resumo da varredura de catálogo de fabricante (fontes com adaptador)
+    reasons: dict = field(default_factory=dict)   # motivo do descarte -> {"count": n, "examples": [url, ...]}
+    notes: list = field(default_factory=list)     # o que a coleta fez (sitemap lido, páginas na fila...), para a tela
+
+    def drop(self, reason, url=""):
+        """Conta um descarte com o motivo e até 3 URLs de exemplo (a tela mostra por que nada virou produto)."""
+        self.discarded += 1
+        entry = self.reasons.setdefault(reason, {"count": 0, "examples": []})
+        entry["count"] += 1
+        if url and len(entry["examples"]) < 3: entry["examples"].append(url[:300])
+
+
+DROP_OTHER_SITE = "link para outro site"
+DROP_ROBOTS = "bloqueada pelo robots.txt do site"
+DROP_REDIRECT = "redirecionou para outro site"
+DROP_NOT_PRODUCT = "página sem dados de produto (listagem, institucional ou arquivo)"
+DROP_CRITERIA = "produto fora da palavra-chave da coleta"
+MAX_CHILD_SITEMAPS = 6
 
 
 def _read_response(response, max_bytes, deadline=None, clock=time.monotonic):
@@ -123,31 +140,71 @@ class ConfiguredSiteProvider:
         parser = RobotFileParser(); parser.set_url(final); parser.parse(body.splitlines())
         return parser, ""
 
-    def _sitemap_urls(self, client, source, robots):
+    def _read_sitemap(self, client, url, source):
+        """(tipo da raiz, URLs do mesmo site). Tipo: "urlset", "sitemapindex" ou "" quando não há sitemap legível."""
+        _, body, _ = client.get(url, max_bytes=self.settings.radar_sitemap_max_bytes, allow_missing=True,
+                                allowed_site=site_host(urlsplit(source.base_url).hostname))
+        if not body: return "", []
+        root = ET.fromstring(body)
+        urls = [canonical_url(node.text or "", source.base_url) for node in root.iter() if node.tag.rsplit("}", 1)[-1] == "loc"]
+        return root.tag.rsplit("}", 1)[-1], [u for u in urls if u and same_site(u, site_host(urlsplit(source.base_url).hostname))]
+
+    def _sitemap_urls(self, client, source, robots, notes=None, delay=0.0):
+        notes = [] if notes is None else notes
         configured = list((source.config or {}).get("seed_urls") or [])[:250]
-        if configured: return [canonical_url(url, source.base_url) for url in configured if canonical_url(url, source.base_url)]
+        if configured:
+            notes.append(f"{len(configured)} URL(s) de catálogo informada(s) no cadastro do concorrente.")
+            return [canonical_url(url, source.base_url) for url in configured if canonical_url(url, source.base_url)]
         sitemap = canonical_url((source.config or {}).get("sitemap_url") or "/sitemap.xml", source.base_url)
         try:
-            _, body, _ = client.get(sitemap, max_bytes=self.settings.radar_sitemap_max_bytes, allow_missing=True,
-                                    allowed_site=site_host(urlsplit(source.base_url).hostname))
-            if body:
-                root = ET.fromstring(body)
-                urls = [canonical_url(node.text or "", source.base_url) for node in root.iter() if node.tag.rsplit("}", 1)[-1] == "loc"]
-                urls = [url for url in urls if url and same_site(url, site_host(urlsplit(source.base_url).hostname))]
-                if urls: return urls[:5000]
+            kind, urls = self._read_sitemap(client, sitemap, source)
+            if kind == "sitemapindex" and urls:
+                # Índice de sitemaps (Shopify, WordPress/Yoast, Magento...): as URLs são OUTROS sitemaps, não páginas.
+                # Lê primeiro os de produto e os do idioma principal (caminho mais curto), no máximo MAX_CHILD_SITEMAPS.
+                children = sorted(urls, key=lambda u: (not any(h in u.lower() for h in ("product", "produto")),
+                                                       urlsplit(u).path.count("/"), u))
+                pages, known, read = [], set(), 0
+                for child in children[:MAX_CHILD_SITEMAPS]:
+                    if robots and not robots.can_fetch(USER_AGENT, child): continue
+                    if read and delay: self.sleeper(delay)
+                    try:
+                        child_kind, found = self._read_sitemap(client, child, source)
+                    except (ET.ParseError, DiscoveryError, Blocked):
+                        continue
+                    read += 1
+                    if child_kind == "urlset":
+                        for u in found:
+                            if u not in known: known.add(u); pages.append(u)
+                    if len(pages) >= 5000: break
+                notes.append(f"Sitemap é um índice com {len(urls)} sitemap(s); {read} lido(s), produtos primeiro: "
+                             f"{len(pages)} página(s) encontrada(s).")
+                if pages: return pages[:5000]
+            elif urls:
+                notes.append(f"Sitemap lido: {len(urls)} página(s) encontrada(s).")
+                return urls[:5000]
         except RateLimited:
             raise
         except (ET.ParseError, DiscoveryError, Blocked):
             pass
         if robots and not robots.can_fetch(USER_AGENT, source.base_url):
+            notes.append("Sem sitemap utilizável e a página inicial é bloqueada pelo robots.txt.")
             return []
         try:
             final, body, _ = client.get(source.base_url, allowed_site=site_host(urlsplit(source.base_url).hostname))
-            return [url for url in page_links(final, body) if same_site(url, site_host(urlsplit(final).hostname))]
+            links = [url for url in page_links(final, body) if same_site(url, site_host(urlsplit(final).hostname))]
+            notes.append(f"Sem sitemap utilizável: {len(links)} link(s) lido(s) da página inicial.")
+            return links
         except RateLimited:
             raise
         except (DiscoveryError, Blocked):
             return []
+
+    def _report(self, result, url, force=False):
+        """Progresso ao vivo (callback opcional posto pelo radar_service), no máximo a cada 3 páginas."""
+        progress = getattr(self, "progress", None)
+        if progress and (force or result.pages % 3 == 0):
+            try: progress(result, url)
+            except Exception: pass
 
     def discover(self, source, criteria, limit, cancelled=lambda: False, deadline=None):
         """``deadline`` (relógio monotônico) é o orçamento total da pesquisa: ao estourar, a coleta para com resultado parcial."""
@@ -173,7 +230,7 @@ class ConfiguredSiteProvider:
             if adapter:
                 return self._catalog(client, source, criteria, limit, cancelled, robots, max(delay, 1.0), adapter, result,
                                      deadline)
-            candidates = self._sitemap_urls(client, source, robots)
+            candidates = self._sitemap_urls(client, source, robots, result.notes, delay)
             # Concorrente (Web Scraping de Concorrentes): as URLs de catálogo informadas são listagens; os links de produto
             # dessas páginas entram na fila (um nível, mesmo site, mesmo orçamento de páginas, robots.txt em cada URL).
             follow = bool((source.config or {}).get("follow_links"))
@@ -183,6 +240,10 @@ class ConfiguredSiteProvider:
             seen = set()
             budget = min(250, max(20, limit * 6))
             queue = list(candidates[:budget])
+            if candidates:
+                result.notes.append(f"{len(queue)} página(s) na fila (limite de {budget} por coleta"
+                                    + (f"; {len(hints)} com cara de produto" if hints and not seeded else "") + ").")
+            self._report(result, "", force=True)
             harvested = set()
             index = 0
             while index < len(queue):
@@ -195,19 +256,20 @@ class ConfiguredSiteProvider:
                 if not url or url in seen: continue
                 seen.add(url)
                 if not same_site(url, site_host(urlsplit(base).hostname)):
-                    result.discarded += 1; continue
+                    result.drop(DROP_OTHER_SITE, url); continue
                 if robots and not robots.can_fetch(USER_AGENT, url):
-                    result.discarded += 1; continue
+                    result.drop(DROP_ROBOTS, url); continue
                 if result.pages and delay:
                     self.sleeper(delay)
                 try:
                     final, body, _ = client.get(url, allowed_site=site_host(urlsplit(base).hostname))
                     result.pages += 1
+                    self._report(result, url)
                     if not same_site(final, site_host(urlsplit(base).hostname)):
-                        result.discarded += 1; continue
+                        result.drop(DROP_REDIRECT, url); continue
                     product = extract_product(final, body, source.name)
                     if product and matches_criteria(product, criteria): result.products.append(product)
-                    else: result.discarded += 1
+                    else: result.drop(DROP_CRITERIA if product else DROP_NOT_PRODUCT, url)
                     if follow and not product and origin not in harvested:
                         host = site_host(urlsplit(base).hostname)
                         links = [u for u in page_links(final, body) if same_site(u, host) and u not in seen and u not in queue]
@@ -218,6 +280,7 @@ class ConfiguredSiteProvider:
                     raise
                 except (DiscoveryError, Blocked) as exc:
                     result.errors.append({"url": url, "error": str(exc)[:240]})
+            self._report(result, "", force=True)
             if not candidates:
                 result.limitations.append("Nenhuma URL de produto foi encontrada no sitemap, nas sementes ou na página inicial.")
             return result

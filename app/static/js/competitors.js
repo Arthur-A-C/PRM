@@ -72,10 +72,32 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
     const s = current.last_search;
     if (s) {
       const line = el('div', null, 'cmp-status-line is-' + s.status);
-      line.append(el('strong', `Última coleta: ${STATUS[s.status] || s.status}`), el('span', `${when(s.created_at)} · ${s.pages} página(s) · ${s.extracted} produto(s) · ${s.errors} erro(s)`));
+      const live = s.live;
+      const counts = live ? `${live.pages} página(s) lida(s) · ${live.products} produto(s) · ${live.discarded} descartada(s) · ${live.errors} erro(s)`
+        : `${s.pages} página(s) · ${s.extracted} produto(s) · ${s.discarded || 0} descartada(s) · ${s.errors} erro(s)`;
+      line.append(el('strong', `${live || s.status === 'running' || s.status === 'queued' ? 'Coleta atual' : 'Última coleta'}: ${STATUS[s.status] || s.status}`), el('span', `${when(s.created_at)} · ${counts}`));
       status.append(line);
+      if (s.status === 'queued') status.append(el('small', 'Aguardando o worker do Radar pegar a coleta (alguns segundos).', 'cmp-limitation'));
+      if (live) {
+        (live.notes || []).forEach(t => status.append(el('small', t, 'cmp-limitation')));
+        if (live.url) status.append(el('small', 'Lendo agora: ' + live.url, 'cmp-limitation cmp-live-url'));
+        if (live.at) status.append(el('small', 'Atualizado ' + when(live.at), 'cmp-limitation'));
+      } else if (s.status === 'running') status.append(el('small', 'Preparando (robots.txt e sitemap) ou gravando os produtos encontrados…', 'cmp-limitation'));
+      (s.notes || []).forEach(t => status.append(el('small', t, 'cmp-limitation')));
       (s.limitations || []).slice(0, 4).forEach(t => status.append(el('small', t, 'cmp-limitation')));
       if (s.error) status.append(el('small', s.error, 'cmp-limitation'));
+      if ((s.discard_reasons || []).length || (s.source_errors || []).length) {
+        const box = el('details', null, 'cmp-collect-detail');
+        box.append(el('summary', 'Por que páginas foram descartadas'));
+        (s.discard_reasons || []).forEach(r => {
+          const item = el('div', null, 'cmp-reason');
+          item.append(el('small', `${r.count} · ${r.reason}`));
+          (r.examples || []).forEach(u => item.append(el('small', 'ex.: ' + u, 'cmp-limitation cmp-live-url')));
+          box.append(item);
+        });
+        (s.source_errors || []).forEach(e => box.append(el('small', `Erro: ${e.url || e.source || ''} — ${e.error || ''}`, 'cmp-limitation cmp-live-url')));
+        status.append(box);
+      }
     } else status.append(el('small', 'Nenhuma coleta ainda. ' + (cfg.manager ? 'Use “Coletar produtos agora”.' : 'Um gestor inicia a coleta.'), 'cmp-limitation'));
     if (current.paused_until) status.append(el('small', 'Fonte em espera até ' + when(current.paused_until) + ' (o site pediu pausa).', 'cmp-limitation'));
     clearInterval(poll); if (current.running) poll = setInterval(async () => { await loadCompetitors(); if (!current.running) { clearInterval(poll); await loadProducts(); say('Coleta concluída.', 'success'); } }, 6000);
