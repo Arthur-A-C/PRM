@@ -71,3 +71,14 @@ def test_breadcrumb_is_read_from_the_page():
     page = '<nav aria-label="breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/clp">CLPs</a></li>' \
            '<li><span>Compactos</span></li></ol></nav>'
     assert html_breadcrumb(page) == ["Home", "CLPs", "Compactos"]
+
+
+def test_hostile_deep_or_huge_html_does_not_break_the_collection():
+    import time
+    deep = "<div>" * 5000 + "<span>Tensão</span><span>24 V</span>" + "</div>" * 5000
+    wide = "<div>" + "<p><span>Rótulo</span><span>Valor</span></p>" * 40000 + "</div>"
+    started = time.monotonic()
+    assert isinstance(html_specifications(deep), dict) and isinstance(html_specifications(wide), dict)
+    assert html_breadcrumb(deep) == []
+    extract_product("https://loja.example/produto/x", deep, "Loja")   # não levanta exceção
+    assert time.monotonic() - started < 20

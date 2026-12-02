@@ -260,13 +260,17 @@ def extract_product(url, body, source_company=""):
     if not brand and not manufacturer and site_brand and not nodes:
         brand, brand_source = site_brand, "site"     # site do próprio fabricante: "Produto - CIMON"
     from app.services.radar_page_specs import html_breadcrumb, html_specifications
-    category = clean(node.get("category"), 240) or _category(url, html_breadcrumb(body), title)
+    try:   # HTML público e não confiável: qualquer falha do leitor de ficha vira "sem ficha", nunca derruba a coleta
+        page_specs, breadcrumb = html_specifications(body), html_breadcrumb(body)
+    except Exception:
+        page_specs, breadcrumb = {}, []
+    category = clean(node.get("category"), 240) or _category(url, breadcrumb, title)
     image = _image(node.get("image"), url) or canonical_url(parser.meta.get("og:image"), url)
     if image == canonical_url(url):
         image = ""
     price, currency = _offer(node)
     specs = _specifications(node)
-    for key, value in html_specifications(body).items():   # ficha técnica da página (tabelas, listas, linhas de div)
+    for key, value in page_specs.items():   # ficha técnica da página (tabelas, listas, linhas de div)
         specs.setdefault(key, value)
     # Página de série/categoria (aponta para várias páginas abaixo dela, sem JSON-LD de produto) não é um produto.
     own = urlsplit(url).path.rstrip("/") + "/"

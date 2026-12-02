@@ -28,11 +28,18 @@ VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "met
 BREADCRUMB = re.compile(r"breadcrumb", re.I)
 
 
+MAX_DEPTH = 120       # HTML hostil (aninhamento profundo) não estoura a pilha: elementos mais fundos são achatados
+MAX_NODES = 30_000    # e páginas gigantes param de crescer a árvore (custo linear e limitado)
+TEXT_KEEP = MAX_VALUE + 100
+
+
 class Node:
-    __slots__ = ("tag", "attrs", "children", "parent", "texts")
+    __slots__ = ("tag", "attrs", "children", "parent", "depth", "text", "link", "size")
 
     def __init__(self, tag, attrs, parent):
-        self.tag, self.attrs, self.parent, self.children, self.texts = tag, attrs, parent, [], []
+        self.tag, self.attrs, self.parent, self.children = tag, attrs, parent, []
+        self.depth = parent.depth + 1 if parent is not None else 0
+        self.text, self.link, self.size = "", False, 0
 
 
 class TreeParser(HTMLParser):
@@ -40,24 +47,32 @@ class TreeParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.root = Node("root", {}, None)
         self.current = self.root
-        self.skip = 0
+        self.skip, self.count, self.flattened = 0, 0, 0
 
     def handle_starttag(self, tag, attrs):
         if self.skip or tag in {"script", "style", "noscript", "svg", "template", "head", "title"}:
             if tag not in VOID: self.skip += 1
             return
+        if self.current.depth >= MAX_DEPTH or self.count >= MAX_NODES:
+            if tag not in VOID: self.flattened += 1     # sem nó novo: o texto vai para o elemento atual
+            return
+        self.count += 1
         node = Node(tag, {str(k).lower(): (v or "") for k, v in attrs}, self.current)
         self.current.children.append(node)
         if tag not in VOID:
             self.current = node
 
     def handle_startendtag(self, tag, attrs):
-        if not self.skip:
+        if not self.skip and self.current.depth < MAX_DEPTH and self.count < MAX_NODES:
+            self.count += 1
             self.current.children.append(Node(tag, {str(k).lower(): (v or "") for k, v in attrs}, self.current))
 
     def handle_endtag(self, tag):
         if self.skip:
             if tag not in VOID: self.skip -= 1
+            return
+        if self.flattened:
+            self.flattened -= 1
             return
         node = self.current
         while node is not self.root and node.tag != tag:   # HTML mal fechado: sobe até a tag correspondente
@@ -74,17 +89,31 @@ def _clean(value, limit):
     return re.sub(r"\s+", " ", html.unescape(str(value or ""))).strip()[:limit]
 
 
-def text_of(node, limit=MAX_VALUE * 2):
-    parts = []
+def _annotate(root):
+    """Texto, presença de link e tamanho de cada nó, calculados uma vez de baixo para cima (sem recursão)."""
+    order, stack = [], [root]
+    while stack:
+        node = stack.pop()
+        order.append(node)
+        stack.extend(c for c in node.children if not isinstance(c, str))
+    for node in reversed(order):
+        parts, length, link, size = [], 0, node.tag == "a", 0
+        for child in node.children:
+            if isinstance(child, str):
+                piece = child
+            else:
+                size += 1 + child.size
+                link = link or child.link
+                if child.tag in SKIP_TAGS:
+                    continue
+                piece = (" " + child.text) if child.tag in {"br", "li", "p", "div"} else child.text
+            if length < TEXT_KEEP:
+                parts.append(piece); length += len(piece) + 1
+        node.text, node.link, node.size = _clean(" ".join(parts), TEXT_KEEP), link, size
 
-    def walk(n):
-        for child in n.children:
-            if isinstance(child, str): parts.append(child)
-            elif child.tag not in SKIP_TAGS:
-                if child.tag in {"br", "li", "p", "div"}: parts.append(" ")
-                walk(child)
-    walk(node)
-    return _clean(" ".join(parts), limit)
+
+def text_of(node, limit=MAX_VALUE):
+    return node.text[:limit]
 
 
 def _elements(node):
@@ -92,7 +121,7 @@ def _elements(node):
 
 
 def _has_link(node):
-    return node.tag == "a" or any(_has_link(c) for c in _elements(node))
+    return node.link
 
 
 def _skipped(node):
@@ -109,7 +138,7 @@ def _label_ok(label, value):
 
 
 def _size(node):
-    return sum(1 + _size(c) for c in _elements(node))
+    return node.size
 
 
 def html_specifications(body):
@@ -119,6 +148,7 @@ def html_specifications(body):
         parser.feed(body[:3_000_000]); parser.close()
     except Exception:
         pass
+    _annotate(parser.root)
     specs = {}
 
     def add(label, value):
@@ -169,6 +199,7 @@ def html_breadcrumb(body):
         parser.feed(body[:3_000_000]); parser.close()
     except Exception:
         return []
+    _annotate(parser.root)
     found = []
 
     def walk(node):
