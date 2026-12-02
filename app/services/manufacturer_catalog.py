@@ -6,8 +6,10 @@ importação de catálogos existente (Importações): mesmo leitor de tabela, me
 até 255 caracteres), mesmo `publish_catalog` em modo "somente adicionar" (nada existente é sobrescrito), mesmo
 registro de importação (CatalogImport/ImportRow, removível pela tela de Importações).
 
-Regra de código (sem SKU artificial): o SKU é o código publicado pelo fabricante (part number). Produto sem código
-publicado é rejeitado na prévia, com o motivo; famílias e versões sem código ficam no Radar.
+Regra de código: o SKU é o código publicado pelo fabricante (part number). Produto sem código publicado (famílias,
+versões, acessórios) recebe o SKU "MODELO:<nome do modelo>", a mesma identidade que o Comparador usa
+("modelo:<NOME>"), para Catálogos e Comparador mostrarem o mesmo conjunto (decisão do gestor em 02/12/2026). O campo
+"Código do fabricante" fica vazio nesses itens: o SKU derivado nunca se passa por part number.
 
 Depois de adicionadas, as ofertas entram na base publicada pelo fluxo normal "Publicar base" (snapshot) de Catálogos.
 Para o Comparador de catálogos, o mesmo conjunto é exportado no formato "prm-catalogo-fabricante-1", lido pelo
@@ -27,10 +29,18 @@ from sqlalchemy import func, or_, select
 from app.models import CatalogImport, Company, Offer
 from app.models.product_radar import RadarEvidence, RadarProduct, RadarSource
 from app.services.catalog_comparison.report import safe_cell
+from app.services.catalog_comparison.text import clean_text
 
 FORMAT = "prm-catalogo-fabricante-1"
 COMPANY_PREFIX = "fabricante-"
 MAX_ATTRIBUTES = 120
+MODEL_SKU_PREFIX = "MODELO:"
+
+
+def model_sku(model, name):
+    """SKU de produto sem código publicado: nome do modelo (ou do produto) normalizado, como a identidade do Comparador."""
+    label = clean_text(model) or clean_text(name)
+    return (MODEL_SKU_PREFIX + label.upper())[:255] if label else ""
 COMPARATOR_HEADERS = ["formato", "fabricante_codigo", "fabricante", "codigo", "modelo", "nome", "marca", "categoria", "tipo_registro",
                       "descricao", "url", "coletado_em", "especificacoes"]
 
@@ -55,7 +65,9 @@ def collected(db, organization_id, source):
     for product, evidence in latest.values():
         payload = evidence.payload or {}
         catalog = payload.get("catalog") or {}
-        records.append({"product_id": str(product.id), "code": (product.part_number or "").strip(), "model": product.model or "",
+        code = (product.part_number or "").strip()
+        records.append({"product_id": str(product.id), "code": code, "sku": code or model_sku(product.model, product.title),
+                        "model": product.model or "",
                         "name": product.title or "", "brand": product.brand or product.manufacturer or source.name,
                         "manufacturer": product.manufacturer or product.brand or "", "category": product.category or "",
                         "record_type": catalog.get("record_type", ""), "description": product.description or "",
@@ -78,7 +90,7 @@ def table_bytes(records):
     writer = csv.writer(stream, delimiter=";", lineterminator="\r\n", quoting=csv.QUOTE_ALL)
     writer.writerow(headers)
     for r in records:
-        row = [r["code"], r["name"], r["brand"], r["category"], r["record_type"], r["description"], r["code"], r["model"], r["url"],
+        row = [r["sku"], r["name"], r["brand"], r["category"], r["record_type"], r["description"], r["code"], r["model"], r["url"],
                r["manufacturer"], r["collected_at"], r["record_type"]]
         for k, v in list(r["specifications"].items())[:width]:
             row += [k, v]
@@ -142,15 +154,15 @@ def preview(db, user, code):
                        or_(Offer.external_code.in_(codes), Offer.manufacturer_code.in_(codes)))):
             for value in (external, manufacturer):
                 if value in codes: elsewhere.setdefault(value, set()).add(company_name)
-    by_code = {r["code"]: r for r in records if r["code"]}
+    by_code = {r["sku"]: r for r in records if r["sku"]}
     missing = {"sem_codigo": sum(not r["code"] for r in records), "sem_descricao": sum(not r["description"] for r in records),
                "sem_categoria": sum(not r["category"] for r in records), "sem_especificacoes": sum(not r["specifications"] for r in records),
                "sem_foto": sum(not r["image_url"] for r in records), "sem_url": sum(not r["url"] for r in records)}
     reasons = {}
     for row in rejected:
-        for error in (["Sem código publicado pelo fabricante (não é criado SKU artificial)"] if not row.external_code else row.errors):
+        for error in (["Sem código nem nome de modelo publicado pelo fabricante"] if not row.external_code else row.errors):
             reasons[error] = reasons.get(error, 0) + 1
-    rejected_records = [r for r in records if not r["code"]]
+    rejected_records = [r for r in records if not r["sku"]]
     by_type = {}
     for r in rejected_records:
         by_type[r["record_type"] or "sem tipo"] = by_type.get(r["record_type"] or "sem tipo", 0) + 1

@@ -1,5 +1,5 @@
 """Radar (catálogo de fabricante) → Catálogos e Comparador: prévia, publicação somente-adicionar, idempotência,
-regra de código (sem SKU artificial) e arquivo/adaptador do Comparador. SQLite isolado, sem rede."""
+regra de código (part number; sem código → SKU "MODELO:<modelo>") e arquivo/adaptador do Comparador. SQLite isolado, sem rede."""
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -69,12 +69,13 @@ def world():
     db.close(); engine.dispose()
 
 
-def test_preview_counts_rejects_codeless_and_flags_codes_in_other_catalogs(world):
+def test_preview_counts_codeless_by_model_and_flags_codes_in_other_catalogs(world):
     r = world.web.get("/api/v1/radar/manufacturers/sincevision/catalogo/previa"); assert r.status_code == 200, r.text
     p = r.json()
-    assert p["counts"] == {"available": 4, "valid": 3, "duplicates_in_catalog": 0, "duplicates_other_catalogs": 1, "to_add": 3, "rejected": 1}
-    assert p["missing"]["sem_codigo"] == 1 and p["missing"]["sem_descricao"] == 1 and p["rejected_by_type"] == {"familia": 1}
-    assert list(p["rejection_reasons"]) == ["Sem código publicado pelo fabricante (não é criado SKU artificial)"]
+    assert p["counts"] == {"available": 4, "valid": 4, "duplicates_in_catalog": 0, "duplicates_other_catalogs": 1, "to_add": 4, "rejected": 0}
+    # Sem part number: entra pelo nome do modelo (mesma identidade do Comparador), continua contado como "sem código".
+    assert p["missing"]["sem_codigo"] == 1 and p["missing"]["sem_descricao"] == 1 and p["rejected_by_type"] == {}
+    assert p["rejection_reasons"] == {} and any(x["sku"] == "MODELO:SC" for x in p["to_add_sample"])
     assert {"sku": "SC-0042", "catalogs": ["Rival"]} in p["elsewhere_sample"]
     assert not p["company"]["exists"]
     assert world.db.scalar(select(func.count()).select_from(Offer)) == 1          # prévia não grava nada
@@ -89,11 +90,12 @@ def test_publish_adds_only_new_products_keeps_codes_and_is_idempotent(world):
     assert world.web.post("/api/v1/radar/manufacturers/sincevision/catalogo/publicar", headers=H, json={"preview_token": "0" * 64}).status_code == 409
     r = world.web.post("/api/v1/radar/manufacturers/sincevision/catalogo/publicar", headers=H, json={"preview_token": token})
     assert r.status_code == 200, r.text
-    done = r.json(); assert done["inserted"] == 3 and done["company"]["code"] == "fabricante-sincevision"
+    done = r.json(); assert done["inserted"] == 4 and done["company"]["code"] == "fabricante-sincevision"
     company = world.db.scalar(select(Company).where(Company.code == "fabricante-sincevision"))
     assert company.company_type == "concorrente" and company.name == "SinceVision"
     offers = {o.external_code: o for o in world.db.scalars(select(Offer).where(Offer.company_id == company.id))}
-    assert set(offers) == {"SC-0042", "0012345", "=CMD()"}                         # zeros à esquerda preservados
+    assert set(offers) == {"SC-0042", "0012345", "=CMD()", "MODELO:SC"}            # zeros à esquerda preservados
+    assert not offers["MODELO:SC"].manufacturer_code                                # SKU derivado não vira part number
     assert offers["0012345"].manufacturer_code == "0012345" and offers["SC-0042"].source_url.startswith("https://")
     rival = world.db.scalar(select(Offer).where(Offer.company_id == world.rival.id))
     assert rival.name_raw == "Revenda do mesmo código"                              # outro catálogo intocado
@@ -102,10 +104,10 @@ def test_publish_adds_only_new_products_keeps_codes_and_is_idempotent(world):
     batch = world.db.get(CatalogImport, uuid.UUID(done["import_id"]))
     assert batch.mapping["_radar"]["adapter"] == "sincevision" and batch.mapping["_mode"] == "add_only"
     again = world.web.get("/api/v1/radar/manufacturers/sincevision/catalogo/previa").json()
-    assert again["counts"]["to_add"] == 0 and again["counts"]["duplicates_in_catalog"] == 3
+    assert again["counts"]["to_add"] == 0 and again["counts"]["duplicates_in_catalog"] == 4
     assert world.web.post("/api/v1/radar/manufacturers/sincevision/catalogo/publicar", headers=H,
                           json={"preview_token": again["preview_token"]}).status_code == 409
-    assert world.db.scalar(select(func.count()).select_from(Offer).where(Offer.company_id == company.id)) == 3
+    assert world.db.scalar(select(func.count()).select_from(Offer).where(Offer.company_id == company.id)) == 4
 
 
 def test_comparator_file_is_read_by_the_manufacturer_adapter(world, tmp_path):
