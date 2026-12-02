@@ -6,7 +6,7 @@
     <div><span class="cmp-kicker">Investigação direcionada</span>
       <h2>Analise catálogos públicos de concorrentes brasileiros e escolha o que procurar no exterior</h2>
       <p>Cadastre o site do concorrente e as páginas de catálogo, colete os produtos públicos com o mesmo extrator do Radar, compare com o nosso catálogo e envie os produtos escolhidos para alguém pesquisar fornecedores no Planner.</p></div>
-    <div class="cmp-hero-actions"><button type="button" class="button-primary" data-cmp-new hidden>+ Cadastrar concorrente</button>
+    <div class="cmp-hero-actions"><button type="button" class="button-primary" data-cmp-new hidden>+ Cadastrar site</button>
       <a class="button-secondary" href="/radar-produtos">Abrir Radar de Produtos</a></div>
   </div>
   <p class="cmp-notice" role="note">Somente páginas públicas: respeita robots.txt, intervalo entre páginas e pedidos de pausa (HTTP 429), com proteção contra endereços internos. Não usa buscador pago, não faz login nem contorna bloqueios. As fotos são exibidas a partir do site de origem; nada é baixado.</p>
@@ -14,7 +14,8 @@
 
   <div class="cmp-layout">
     <aside class="cmp-side" aria-label="Concorrentes">
-      <div class="cmp-side-head"><h3>Concorrentes</h3><span data-cmp-count>—</span></div>
+      <div class="cmp-side-head"><h3>Sites</h3><span data-cmp-count>—</span></div>
+      <div class="cmp-kind-filter" role="group" aria-label="Filtrar por tipo"><button type="button" class="is-active" data-cmp-kind-filter="">Todos</button><button type="button" data-cmp-kind-filter="concorrente">Concorrentes</button><button type="button" data-cmp-kind-filter="fornecedor">Fornecedores</button></div>
       <div class="cmp-competitors" data-cmp-competitors><div class="cmp-skeleton" aria-hidden="true"><span></span><span></span><span></span></div></div>
     </aside>
 
@@ -82,8 +83,11 @@
 
   <dialog class="prm-sheet" data-cmp-source-dialog aria-labelledby="cmp-source-title">
     <form class="prm-sheet-frame" data-cmp-source-form novalidate>
-      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Concorrente</p><h2 id="cmp-source-title">Cadastrar concorrente</h2><p class="prm-sheet-sub">Somente o site público. Nenhuma coleta começa ao salvar.</p></div><button type="button" class="prm-sheet-close" data-cmp-close aria-label="Fechar">×</button></header>
+      <header class="prm-sheet-head"><div><p class="prm-sheet-kicker">Web scraping</p><h2 id="cmp-source-title">Cadastrar site</h2><p class="prm-sheet-sub">Somente o site público. Nenhuma coleta começa ao salvar.</p></div><button type="button" class="prm-sheet-close" data-cmp-close aria-label="Fechar">×</button></header>
       <div class="prm-sheet-body"><input type="hidden" name="id">
+        <fieldset class="cmp-kind"><legend>Este web scraping é de *</legend>
+          <label class="cmp-check"><input type="radio" name="kind" value="concorrente" checked> Concorrente</label>
+          <label class="cmp-check"><input type="radio" name="kind" value="fornecedor"> Fornecedor</label></fieldset>
         <label>Nome da empresa *<input name="name" required minlength="2" maxlength="200"></label>
         <label>URL do site *<input name="base_url" required maxlength="1000" placeholder="https://www.concorrente.com.br"></label>
         <label>Região<input name="region" maxlength="100" value="Brasil"></label>
@@ -94,7 +98,7 @@
         <label class="cmp-check"><input type="checkbox" name="active" checked> Ativo para coletas</label>
         <p class="prm-sheet-error" data-cmp-source-error role="alert"></p>
       </div>
-      <footer class="prm-sheet-foot"><button type="button" class="button-secondary" data-cmp-close>Cancelar</button><button type="submit" class="button-primary">Salvar concorrente</button></footer>
+      <footer class="prm-sheet-foot"><button type="button" class="button-secondary" data-cmp-close>Cancelar</button><button type="submit" class="button-primary">Salvar</button></footer>
     </form>
   </dialog>
 

@@ -158,7 +158,7 @@ def test_configured_provider_expands_sitemap_index_and_explains_discards():
     result = provider.discover(source, {}, 10)
     assert "/sitemap_products_1.xml" in fetched and "/es/sitemap_products_1.xml" not in fetched  # sem cópia traduzida
     assert [p["part_number"] for p in result.products] == ["PX-10"] and result.pages == 2
-    assert result.reasons == {"página sem dados de produto (listagem, institucional ou arquivo)":
+    assert result.reasons == {"página sem dados de produto (institucional ou sem ficha)":
                               {"count": 1, "examples": ["https://loja.example/products/sobre"]}}
     assert any("índice com 3 sitemap(s)" in n for n in result.notes) and any("na fila" in n for n in result.notes)
     assert seen and seen[-1][0] == 2  # progresso ao vivo chega à tela
@@ -305,7 +305,7 @@ def test_worker_records_live_progress_and_why_pages_were_discarded(radar_api, mo
     class Fake:
         def discover(self, *_args, **_kwargs):
             result = DiscoveryResult(pages=2, notes=["Sitemap lido: 2 página(s) encontrada(s)."])
-            result.drop("página sem dados de produto (listagem, institucional ou arquivo)", "https://fonte.example/sobre")
+            result.drop("página sem dados de produto (institucional ou sem ficha)", "https://fonte.example/sobre")
             self.progress(result, "https://fonte.example/sobre")  # o worker grava o andamento no meio da coleta
             radar_api.db.refresh(search); live.append(serialize_search_brief(search)["live"])
             return result
@@ -313,7 +313,7 @@ def test_worker_records_live_progress_and_why_pages_were_discarded(radar_api, mo
     assert live[0]["url"] == "https://fonte.example/sobre" and live[0]["pages"] == 2 and live[0]["discarded"] == 1
     brief = serialize_search_brief(finished)
     assert finished.status == "completed" and brief["live"] is None and "live" not in finished.metrics
-    assert brief["discard_reasons"] == [{"reason": "página sem dados de produto (listagem, institucional ou arquivo)",
+    assert brief["discard_reasons"] == [{"reason": "página sem dados de produto (institucional ou sem ficha)",
                                          "count": 1, "examples": ["https://fonte.example/sobre"]}]
     assert brief["notes"] == ["Fonte: Sitemap lido: 2 página(s) encontrada(s)."] and brief["discarded"] == 1
 
@@ -623,3 +623,18 @@ def test_seller_cannot_take_or_change_someone_elses_opportunity(radar_api):
     # Outra organização nem enxerga o produto.
     radar_api.auth.user = radar_api.outsider
     assert radar_api.web.put(url, headers=H, json={"status": "discarded"}).status_code == 404
+
+
+def test_web_scraping_site_can_be_a_supplier_or_a_competitor(radar_api):
+    body = {"name": "Fornecedor X", "base_url": "https://fornecedor.example", "kind": "fornecedor"}
+    created = radar_api.web.post("/api/v1/comercial/concorrentes", json=body, headers=H)
+    assert created.status_code == 201, created.text and created.json()["kind"] == "fornecedor"
+    other = radar_api.web.post("/api/v1/comercial/concorrentes", json={"name": "Rival", "base_url": "https://rival.example"}, headers=H)
+    assert other.json()["kind"] == "concorrente"                       # padrão (e cadastros antigos)
+    edited = radar_api.web.put(f"/api/v1/comercial/concorrentes/{other.json()['id']}", headers=H,
+                               json={"name": "Rival", "base_url": "https://rival.example", "kind": "fornecedor"})
+    assert edited.json()["kind"] == "fornecedor"
+    assert radar_api.web.post("/api/v1/comercial/concorrentes", headers=H,
+                              json={"name": "Y", "base_url": "https://y.example", "kind": "parceiro"}).status_code == 422
+    kinds = {c["name"]: c["kind"] for c in radar_api.web.get("/api/v1/comercial/concorrentes").json()["items"]}
+    assert kinds == {"Fornecedor X": "fornecedor", "Rival": "fornecedor"}

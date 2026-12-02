@@ -37,6 +37,8 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
   function say(text, tone = 'info') { const box = q('[data-cmp-message]'); box.hidden = !text; box.textContent = text || ''; box.dataset.tone = tone; }
   const when = v => v ? new Date(v).toLocaleString('pt-BR', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
   const day = v => v ? new Date(v.length === 10 ? v + 'T12:00:00' : v).toLocaleDateString('pt-BR') : '';
+  const KIND = {concorrente: 'Concorrente', fornecedor: 'Fornecedor'};
+  let kindFilter = '';
   const STATUS = {queued: 'Na fila', running: 'Coletando', completed: 'Concluída', failed: 'Falhou', cancelled: 'Cancelada'};
   function closeAll(dialog) { (window.PRM?.sheet ? window.PRM.sheet.requestClose(dialog) : dialog.close()); }
   root.querySelectorAll('dialog').forEach(d => d.querySelectorAll('[data-cmp-close]').forEach(b => b.addEventListener('click', () => closeAll(d))));
@@ -50,9 +52,10 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
       const empty = el('div', null, 'cmp-empty'); empty.append(el('strong', 'Nenhum concorrente cadastrado'), el('p', cfg.manager ? 'Cadastre o site do concorrente e as páginas de catálogo que interessam.' : 'Peça a um gestor para cadastrar o concorrente.'));
       box.append(empty);
     }
-    list.forEach(c => {
+    list.filter(c => !kindFilter || (c.kind || 'concorrente') === kindFilter).forEach(c => {
       const card = el('button', null, 'cmp-competitor' + (current?.id === c.id ? ' is-active' : '') + (c.active ? '' : ' is-inactive')); card.type = 'button';
       const top = el('span', null, 'cmp-competitor-top'); top.append(el('strong', c.name), el('span', String(c.products), 'cmp-count-pill'));
+      const kind = el('span', KIND[c.kind] || 'Concorrente', 'cmp-kind-pill is-' + (c.kind || 'concorrente')); top.append(kind);
       const status = c.last_search ? `${STATUS[c.last_search.status] || c.last_search.status} · ${when(c.last_search.finished_at || c.last_search.created_at)}` : 'Nenhuma coleta ainda';
       card.append(top, el('small', c.base_url.replace(/^https?:\/\//, '')), el('small', [c.region, c.segment].filter(Boolean).join(' · ') || 'Sem segmento definido'), el('small', status, 'cmp-competitor-status' + (c.running ? ' is-running' : '')));
       card.addEventListener('click', () => openCompetitor(c.id));
@@ -63,7 +66,7 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
   function paintHeader() {
     q('[data-cmp-placeholder]').hidden = true; q('[data-cmp-detail]').hidden = false;
     q('[data-cmp-detail-name]').textContent = current.name;
-    q('[data-cmp-detail-region]').textContent = [current.region, current.segment].filter(Boolean).join(' · ');
+    q('[data-cmp-detail-region]').textContent = [KIND[current.kind] || 'Concorrente', current.region, current.segment].filter(Boolean).join(' · ');
     const site = q('[data-cmp-detail-site]'); site.textContent = current.base_url; site.href = cmpSafeImage(current.base_url) || '#';
     q('[data-cmp-edit]').hidden = !cfg.manager; const collect = q('[data-cmp-collect]'); collect.hidden = !cfg.manager; collect.disabled = current.running || !current.active;
     collect.textContent = current.running ? 'Coleta em andamento…' : 'Coletar produtos agora';
@@ -297,15 +300,16 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
   function openSource(source = null) {
     const dialog = q('[data-cmp-source-dialog]'), form = q('[data-cmp-source-form]', dialog);
     form.reset(); q('[data-cmp-source-error]', dialog).textContent = '';
-    q('#cmp-source-title', dialog).textContent = source ? 'Editar concorrente' : 'Cadastrar concorrente';
+    q('#cmp-source-title', dialog).textContent = source ? 'Editar site' : 'Cadastrar site';
     if (source) { form.elements.id.value = source.id; form.elements.name.value = source.name; form.elements.base_url.value = source.base_url; form.elements.region.value = source.region || '';
       form.elements.segment.value = source.segment || ''; form.elements.catalog_urls.value = (source.catalog_urls || []).join('\n'); form.elements.rate_limit_seconds.value = source.rate_limit_seconds || 3;
       form.elements.notes.value = source.notes || ''; form.elements.active.checked = source.active; } else form.elements.id.value = '';
+    form.querySelectorAll('input[name="kind"]').forEach(r => { r.checked = r.value === ((source && source.kind) || 'concorrente'); });
     form.onsubmit = async event => {
       event.preventDefault(); const v = Object.fromEntries(new FormData(form));
       const payload = {name: v.name.trim(), base_url: v.base_url.trim(), region: v.region.trim() || 'Brasil', segment: v.segment.trim(), notes: v.notes.trim(),
-        catalog_urls: v.catalog_urls.split(/\n+/).map(s => s.trim()).filter(Boolean), rate_limit_seconds: Number(v.rate_limit_seconds) || 3, active: form.elements.active.checked};
-      try { const saved = await call('/concorrentes' + (v.id ? '/' + v.id : ''), v.id ? 'PUT' : 'POST', payload); closeAll(dialog); say(v.id ? 'Concorrente atualizado.' : 'Concorrente cadastrado. Inicie a coleta quando quiser.', 'success'); await loadCompetitors(); await openCompetitor(saved.id); }
+        catalog_urls: v.catalog_urls.split(/\n+/).map(s => s.trim()).filter(Boolean), rate_limit_seconds: Number(v.rate_limit_seconds) || 3, active: form.elements.active.checked, kind: v.kind === 'fornecedor' ? 'fornecedor' : 'concorrente'};
+      try { const saved = await call('/concorrentes' + (v.id ? '/' + v.id : ''), v.id ? 'PUT' : 'POST', payload); closeAll(dialog); say(v.id ? 'Cadastro atualizado.' : (payload.kind === 'fornecedor' ? 'Fornecedor' : 'Concorrente') + ' cadastrado. Inicie a coleta quando quiser.', 'success'); await loadCompetitors(); await openCompetitor(saved.id); }
       catch (problem) { q('[data-cmp-source-error]', dialog).textContent = problem.detail?.code === 'exists' ? 'Este site já está cadastrado no Radar' + (problem.detail.competitor ? ' como concorrente.' : ' (como fonte de outro tipo).') : problem.message; }
     };
     dialog.showModal();
@@ -330,6 +334,9 @@ if (typeof module !== 'undefined') module.exports = {cmpSafeImage, cmpSpecPrevie
   async function init() {
     cfg = await call('/config');
     q('[data-cmp-new]').hidden = !cfg.manager; q('[data-cmp-new]').onclick = () => openSource();
+    root.querySelectorAll('[data-cmp-kind-filter]').forEach(b => b.addEventListener('click', () => {
+      kindFilter = b.dataset.cmpKindFilter; root.querySelectorAll('[data-cmp-kind-filter]').forEach(x => x.classList.toggle('is-active', x === b)); loadCompetitors();
+    }));
     q('[data-cmp-edit]').onclick = () => openSource(current); q('[data-cmp-collect]').onclick = collect; q('[data-cmp-cancel]').onclick = stopCollect;
     q('[data-cmp-apply]').onclick = () => { page = 1; loadProducts().catch(e => say(e.message, 'error')); };
     q('[data-cmp-q]').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); q('[data-cmp-apply]').click(); } });

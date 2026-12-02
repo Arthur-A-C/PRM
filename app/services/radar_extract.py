@@ -31,6 +31,11 @@ KNOWN_BRANDS = tuple((re.compile(rf"(?<![a-z0-9]){p}(?![a-z0-9])"), name) for p,
 ))
 
 
+DESCRIPTION_LIMIT = 50_000   # descrição inteira (antes 2.000 caracteres: textos longos chegavam cortados)
+GENERIC_PATH = {"products", "product", "produtos", "produto", "p", "shop", "loja", "catalog", "catalogo", "item", "itens",
+                "collections", "category", "categoria", "categorias", "en", "pt", "pt-br", "es"}
+
+
 def clean(value, limit=500):
     value = html.unescape(str(value or ""))
     return re.sub(r"\s+", " ", value).strip()[:limit]
@@ -80,7 +85,7 @@ class ProductHTMLParser(HTMLParser):
         if tag == "meta" and values.get("content"):
             key = (values.get("property") or values.get("name") or values.get("itemprop") or "").lower()
             if key:
-                self.meta[key] = clean(values["content"], 2000)
+                self.meta[key] = clean(values["content"], DESCRIPTION_LIMIT)
         if tag == "a" and values.get("href"):
             self.links.append(values["href"][:2000])
         if tag in {"td", "th", "dt", "dd", "li", "p"} and not self._skip:
@@ -221,13 +226,25 @@ def extract_product(url, body, source_company=""):
     nodes = product_nodes(parser.jsonld)
     node = nodes[0] if nodes else {}
     title = clean(node.get("name") or parser.meta.get("og:title") or parser.h1 or parser.title, 500)
-    description = clean_text(node.get("description") or parser.meta.get("og:description") or parser.meta.get("description"), 2000)
+    title, site_brand = _split_site_name(title, url)
+    if _is_site_name(title, url):
+        # og:title só com o nome do site ("CIMON"): usa o título da aba ou o h1, sem o sufixo do site.
+        for alternative in (parser.title, parser.h1):
+            candidate, suffix = _split_site_name(clean(alternative, 500), url)
+            if candidate and not _is_site_name(candidate, url):
+                title, site_brand = candidate, site_brand or suffix or clean(title, 120)
+                break
+    descriptions = [clean_text(v, DESCRIPTION_LIMIT) for v in (node.get("description"), parser.meta.get("og:description"),
+                                                                 parser.meta.get("description"))]
+    description = max(descriptions, key=len)   # o texto mais completo entre JSON-LD e metadados
     brand = _named(node.get("brand"))
     manufacturer = _named(node.get("manufacturer"))
     model = clean(node.get("model"), 240)
     schema_mpn = clean(node.get("mpn"), 240)
     seller_sku = clean(node.get("sku"), 240)
-    title_part = _title_part_number(title)
+    url_code = _url_part_number(url, " ".join(parser.text), title)
+    # Código estruturado na URL ("CM-eXT2-07-C-DF") vence o título; um slug simples ("cpu226") só entra sem código no título.
+    title_part = (url_code if re.search(r"[-.]", url_code) and len(url_code) >= 8 else "") or _title_part_number(title) or url_code
     strong_sku = seller_sku if re.search(r"[A-Za-z]", seller_sku) and re.search(r"\d", seller_sku) else ""
     # A product line ("S7-1200", "CFW500") is not an orderable code: keep it as model, never as part number.
     codes = [code for code in (schema_mpn, title_part, strong_sku) if code]
@@ -240,12 +257,22 @@ def extract_product(url, body, source_company=""):
     if not brand and not manufacturer:
         brand = infer_brand(title, source_company)
         brand_source = "title" if brand else ""
-    category = clean(node.get("category"), 240)
+    if not brand and not manufacturer and site_brand and not nodes:
+        brand, brand_source = site_brand, "site"     # site do próprio fabricante: "Produto - CIMON"
+    from app.services.radar_page_specs import html_breadcrumb, html_specifications
+    category = clean(node.get("category"), 240) or _category(url, html_breadcrumb(body), title)
     image = _image(node.get("image"), url) or canonical_url(parser.meta.get("og:image"), url)
     if image == canonical_url(url):
         image = ""
     price, currency = _offer(node)
     specs = _specifications(node)
+    for key, value in html_specifications(body).items():   # ficha técnica da página (tabelas, listas, linhas de div)
+        specs.setdefault(key, value)
+    # Página de série/categoria (aponta para várias páginas abaixo dela, sem JSON-LD de produto) não é um produto.
+    own = urlsplit(url).path.rstrip("/") + "/"
+    children = {canonical_url(link, url) for link in parser.links} if own != "/" else set()
+    if not nodes and sum(urlsplit(u).path.startswith(own) and len(urlsplit(u).path) > len(own) for u in children if u) >= 3:
+        return None
     verified = bool(nodes) or bool(part_number or model or specs or price is not None)
     if not title or not verified or (not nodes and not PRODUCT_HINT.search(url)):
         return None
@@ -255,6 +282,44 @@ def extract_product(url, body, source_company=""):
             "source_url": canonical_url(url), "price": price, "currency": currency, "brand_source": brand_source,
             "language": parser.lang,
             "specifications": specs}
+
+
+def _split_site_name(title, url):
+    """ "7-inch eXT2 HMI - CIMON" -> ("7-inch eXT2 HMI", "CIMON") quando o sufixo é o nome do site (domínio)."""
+    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    label = plain(host.split(".")[0]) if host else ""
+    match = re.match(r"^(.*\S)\s+[-|–—]\s+([^-|–—]{2,60})$", title or "")
+    if label and match and plain(match[2]).replace(" ", "") == label.replace(" ", ""):
+        return match[1], clean(match[2], 120)
+    return title, ""
+
+
+def _is_site_name(title, url):
+    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    return bool(title and host and plain(title).replace(" ", "") == plain(host.split(".")[0]).replace(" ", ""))
+
+
+def _url_part_number(url, visible_text, title):
+    """Código do modelo no fim da URL ("/ext2/CM-eXT2-07-C-DF") quando ele também aparece no texto visível da página."""
+    slug = clean(urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1], 120)
+    if not (6 <= len(slug) <= 60 and re.search(r"[A-Za-z]", slug) and re.search(r"\d", slug)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", slug)):
+        return ""
+    if slug == slug.lower() and slug.count("-") >= 3:
+        return ""   # "em123-8di-24v-8do-relay": slug feito do título, não é código
+    haystack = (visible_text + " " + (title or "")).lower()
+    return slug if slug.lower() in haystack else ""
+
+
+def _category(url, breadcrumb, title):
+    """Categoria pela trilha de navegação; sem ela, pelas pastas da URL ("/products/hmi/ext2/X" -> "hmi > ext2")."""
+    trail = [x for x in breadcrumb if plain(x) not in {"home", "inicio", "pagina inicial"} and x != title]
+    if trail and plain(trail[-1]) and plain(trail[-1]) in plain(title or ""):
+        trail = trail[:-1]
+    if trail:
+        return clean(" > ".join(trail), 240)
+    parts = [p for p in urlsplit(url).path.strip("/").split("/")[:-1] if p and p.lower() not in GENERIC_PATH]
+    return clean(" > ".join(parts[-3:]), 240)
 
 
 def _key(identity):

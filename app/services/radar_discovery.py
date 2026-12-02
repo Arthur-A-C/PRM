@@ -64,7 +64,19 @@ class DiscoveryResult:
 DROP_OTHER_SITE = "link para outro site"
 DROP_ROBOTS = "bloqueada pelo robots.txt do site"
 DROP_REDIRECT = "redirecionou para outro site"
-DROP_NOT_PRODUCT = "página sem dados de produto (listagem, institucional ou arquivo)"
+DROP_NOT_PRODUCT = "página sem dados de produto (institucional ou sem ficha)"
+DROP_LISTING = "listagem ou categoria: não é produto, os links de produto dela foram seguidos"
+# Documentos, mídia e áreas de conta nunca são visitados (a coleta é de dados de produto, sem fotos nem arquivos).
+NOT_CRAWLABLE = re.compile(r"\.(pdf|zip|rar|7z|dwg|dxf|step|stp|igs|iges|stl|exe|msi|dmg|jpe?g|png|gif|webp|svg|mp4|"
+                           r"mov|avi|docx?|xlsx?|pptx?|csv|txt|xml|json)$|/(login|logout|register|signup|sign-up|cart|"
+                           r"checkout|account|minha-conta|carrinho|wishlist|compare)(/|$)", re.I)
+
+
+def crawlable(url, base):
+    """Mesmo endereço do site (sem subdomínios de documentação) e não é arquivo, mídia ou página de conta."""
+    parts, home = urlsplit(url), urlsplit(base)
+    same_host = (parts.hostname or "").removeprefix("www.") == (home.hostname or "").removeprefix("www.")
+    return same_host and not NOT_CRAWLABLE.search(parts.path or "")
 DROP_CRITERIA = "produto fora da palavra-chave da coleta"
 MAX_CHILD_SITEMAPS = 6          # pesquisa comum: poucos sitemaps filhos
 MAX_CHILD_SITEMAPS_FULL = 60    # coleta do site inteiro (concorrente): todos os sitemaps de produto do idioma principal
@@ -256,7 +268,11 @@ class ConfiguredSiteProvider:
             follow = bool((source.config or {}).get("follow_links")) or full
             seeded = follow and bool((source.config or {}).get("seed_urls"))
             hints = [u for u in candidates if any(h in urlsplit(u).path.lower() for h in PRODUCT_PATH_HINTS)]
-            candidates = candidates if seeded else (hints or candidates)
+            if seeded: pass
+            elif full:   # produtos primeiro, depois o resto; nunca documentos, mídia, conta ou subdomínio de documentação
+                hint_set = set(hints)
+                candidates = [u for u in hints + [u for u in candidates if u not in hint_set] if crawlable(u, base)] or candidates
+            else: candidates = hints or candidates
             if full and not seeded:
                 # Sitemap com produtos: só as páginas de produto (sem traduções). Sem sitemap: a página inicial é a
                 # semente e o rastreamento percorre listagens, categorias e paginação atrás dos produtos.
@@ -296,14 +312,20 @@ class ConfiguredSiteProvider:
                         result.drop(DROP_REDIRECT, url); continue
                     product = extract_product(final, body, source.name)
                     if product and matches_criteria(product, criteria): result.products.append(product)
-                    else: result.drop(DROP_CRITERIA if product else DROP_NOT_PRODUCT, url)
+                    links = []
                     if follow and not product and (full or origin not in harvested):
                         host = site_host(urlsplit(base).hostname)
                         links = [u for u in page_links(final, body) if same_site(u, host) and u not in seen
-                                 and u not in queued and not (full and is_localized(u))]
+                                 and u not in queued and not (full and is_localized(u)) and (not full or crawlable(u, base))]
                         links.sort(key=lambda u: not any(h in urlsplit(u).path.lower() for h in PRODUCT_PATH_HINTS))
                         for link in links[:max(0, budget - len(queue))]:
                             queue.append(link); queued.add(link); harvested.add(link)
+                    if not (product and matches_criteria(product, criteria)):
+                        # Listagem = a página aponta para páginas "abaixo" dela (/hmi/ext2 -> /hmi/ext2/CM-eXT2-07-C-DF).
+                        own = urlsplit(final).path.rstrip("/") + "/"
+                        listing = not product and own != "/" and any(urlsplit(u).path.startswith(own) and crawlable(u, base)
+                                                                     for u in page_links(final, body))
+                        result.drop(DROP_CRITERIA if product else DROP_LISTING if listing else DROP_NOT_PRODUCT, url)
                 except RateLimited:
                     raise
                 except (DiscoveryError, Blocked) as exc:

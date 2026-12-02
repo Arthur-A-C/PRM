@@ -169,7 +169,7 @@ def _product(adapter, *, title, model="", part_number="", category="", subcatego
                                           "acessorio": "Acessório", "variante": "Variante"}.get(record_type, record_type))
     return {"title": clean(title, 500), "brand": adapter.brand, "manufacturer": adapter.brand, "model": clean(model, 240),
             "part_number": clean(part_number, 240), "category": clean(path or category, 240),
-            "description": clean_text(description, 2000), "image_url": "", "source_company": adapter.name,
+            "description": clean_text(description, 50_000), "image_url": "", "source_company": adapter.name,
             "source_url": canonical_url(url), "price": None, "currency": "", "brand_source": "catalogo_fabricante",
             "language": language, "specifications": {clean(k, 120): clean(v, 500) for k, v in specs.items() if clean(k) and clean(v)},
             "catalog": catalog, "shared_page": shared_page}

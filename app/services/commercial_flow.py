@@ -103,6 +103,7 @@ def serialize_competitor(source, stats=None, searches=()):
     return {"id": str(source.id), "name": source.name, "base_url": source.base_url, "region": source.region,
             "active": source.active, "rate_limit_seconds": source.rate_limit_seconds,
             "segment": competitor.get("segment", ""), "notes": competitor.get("notes", ""),
+            "kind": competitor.get("kind") or "concorrente",   # cadastros antigos: concorrente
             "catalog_urls": config.get("seed_urls") or [], "follow_links": bool(config.get("follow_links")),
             "marked_competitor": bool(competitor), "paused_until": config.get("paused_until"),
             "last_checked_at": iso(source.last_checked_at),

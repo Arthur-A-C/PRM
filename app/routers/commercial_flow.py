@@ -41,6 +41,8 @@ class CompetitorInput(Strict):
     catalog_urls: list[str] = Field(default_factory=list, max_length=100)
     rate_limit_seconds: int = Field(default=3, ge=1, le=60)
     active: bool = True
+    # Do que é este web scraping: site de um concorrente ou de um fornecedor.
+    kind: Literal["concorrente", "fornecedor"] = "concorrente"
 
 
 class CollectInput(Strict):
@@ -109,7 +111,8 @@ def create_competitor(body: CompetitorInput, db: DbSession, auth: CurrentAuth):
     value = RadarSource(organization_id=auth.user.organization_id, name=body.name, base_url=base, region=body.region,
                         active=body.active, rate_limit_seconds=body.rate_limit_seconds,
                         config={"seed_urls": urls, "sitemap_url": "", "follow_links": True,
-                                "competitor": {"segment": body.segment, "notes": body.notes, "created_by": str(auth.user.id)}})
+                                "competitor": {"segment": body.segment, "notes": body.notes, "kind": body.kind,
+                                               "created_by": str(auth.user.id)}})
     db.add(value); db.commit(); db.refresh(value)
     return flow.serialize_competitor(value)
 
@@ -123,7 +126,7 @@ def update_competitor(identifier: uuid.UUID, body: CompetitorInput, db: DbSessio
                                               RadarSource.id != identifier)):
         raise HTTPException(409, "Este site já está cadastrado no Radar.")
     config = dict(value.config or {})
-    competitor = {**(config.get("competitor") or {}), "segment": body.segment, "notes": body.notes}
+    competitor = {**(config.get("competitor") or {}), "segment": body.segment, "notes": body.notes, "kind": body.kind}
     config.update(seed_urls=urls, follow_links=True, competitor=competitor)
     value.name, value.base_url, value.region, value.active = body.name, base, body.region, body.active
     value.rate_limit_seconds, value.config = body.rate_limit_seconds, config
