@@ -29,6 +29,7 @@ from app.routers import commercial_flow, data_exports, supplier_imports
 from app.routers import catalog_quality
 from app.routers import security
 from app.dependencies import require_module_access
+from app.services.body_limit import AnonymousBodyLimitMiddleware
 from app.services.http_security import SameOriginMiddleware, SecurityHeadersMiddleware, allowed_host_list
 
 
@@ -56,6 +57,7 @@ if allowed_host_list(settings.allowed_hosts):
 else:
     # Sem lista de hosts, a proteção de mesma origem continua ativa comparando Origin/Referer com o Host.
     app.add_middleware(SameOriginMiddleware)
+app.add_middleware(AnonymousBodyLimitMiddleware)  # antes de qualquer parse: sem login, corpo de no máximo 1 MiB
 app.add_middleware(SecurityHeadersMiddleware)  # último adicionado = mais externo: cobre também o 400 de host
 app.mount("/static", StaticFiles(directory=Path("app/static")), name="static")
 app.include_router(health.router)

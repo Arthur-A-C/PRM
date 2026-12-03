@@ -280,6 +280,11 @@ async def gerar_datasheet(
         "image/gif",
     }
 
+    # Limites conferidos antes de ler qualquer imagem para a memória (o envio já está em arquivo temporário).
+    if len(imagens or []) > 20:
+        raise HTTPException(status_code=400, detail="Envie no máximo 20 imagens.")
+    if sum(imagem.size or 0 for imagem in imagens or []) > 100 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="As imagens somam mais de 100 MiB.")
     for imagem in imagens or []:
         if imagem.content_type not in allowed_image_types:
             raise HTTPException(
@@ -457,6 +462,9 @@ async def finalize_digitization(
     try:
         product = RegistrationProduct.model_validate_json(product_json)
         documents = []
+        incoming = [u for u in (source_datasheet, drawing_3d, *(manuals or []), *(certificates or []), *(other_files or [])) if u]
+        if len(incoming) > 30 or sum(u.size or 0 for u in incoming) > 100 * 1024 * 1024:
+            raise ValueError("Documentos excedem o limite de 30 arquivos ou 100 MiB.")
         for role, uploads in (
             ("source_datasheet", [source_datasheet] if source_datasheet else []),
             ("drawing_3d", [drawing_3d] if drawing_3d else []),

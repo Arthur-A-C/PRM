@@ -138,7 +138,8 @@ def _suppliers_query(db, user, options):
     # Ficha comercial (filtros por BU, país, região, status e importância). Só filtra: nunca amplia o escopo do perfil.
     commercial = Supplier.data["commercial"]
     if filters.get("bu"):
-        query = query.where(cast(commercial["target_bus"], String).like('%"' + filters["bu"] + '"%'))
+        bu = str(filters["bu"]).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(cast(commercial["target_bus"], String).like('%"' + bu + '"%', escape="\\"))
     if filters.get("country_code"):
         query = query.where(commercial["country_code"].as_string() == filters["country_code"])
     if filters.get("region"):

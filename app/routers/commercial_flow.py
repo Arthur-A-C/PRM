@@ -163,7 +163,7 @@ def collect(identifier: uuid.UUID, body: CollectInput, db: DbSession, auth: Curr
 
 @router.get("/concorrentes/{identifier}/produtos")
 def competitor_products(identifier: uuid.UUID, db: DbSession, auth: CurrentAuth, q: str = Query("", max_length=120),
-                        search_id: uuid.UUID | None = None, page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=100),
+                        search_id: uuid.UUID | None = None, page: int = Query(1, ge=1, le=10000), page_size: int = Query(24, ge=1, le=100),
                         only_new: bool = False):
     value = flow.competitor_scope(db, auth.user.organization_id, identifier)
     if search_id:

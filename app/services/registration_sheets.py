@@ -29,11 +29,25 @@ def _sheet_number(name: str, fallback: int) -> int:
     return int(found.group()) if found else fallback
 
 
+MAX_SHEET_ROWS = 50_000
+MAX_SHEET_COLUMNS = 200
+
+
+def _trim(row) -> tuple:
+    row = list(row)
+    while row and (row[-1] is None or row[-1] == ""):
+        row.pop()
+    return tuple(row)
+
+
 def _read_xlsx(content: bytes):
+    from app.services.xlsx_guard import check_xlsx_package
+    check_xlsx_package(content)
     book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     try:
         for ordinal, sheet in enumerate(book.worksheets, 1):
-            rows = sheet.iter_rows(values_only=True)
+            # max_col limita a largura; no modo read_only ele completa a linha com None, então as sobras saem.
+            rows = (_trim(row) for row in sheet.iter_rows(values_only=True, max_col=MAX_SHEET_COLUMNS))
             first = next(rows, ())
             second = next(rows, ())
             headers = next(rows, ())
@@ -91,6 +105,8 @@ def preview_sheet(
             if not any(_text(value) for value in values):
                 continue
             line_count += 1
+            if line_count > MAX_SHEET_ROWS:
+                raise ValueError(f"Planilha com mais de {MAX_SHEET_ROWS} linhas preenchidas.")
             row = dict(zip(headers, (_text(value) for value in values)))
             buffered.append((index, row))
         fingerprint = hashlib.sha256(repr((category, headers, buffered)).encode("utf-8")).hexdigest()

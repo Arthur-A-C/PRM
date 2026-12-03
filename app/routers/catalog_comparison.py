@@ -144,7 +144,7 @@ def _coverage_query(run, direction="", source="", family="", state="", q="", gru
 
 @router.get("/coverage")
 def coverage(db: DbSession, auth: CurrentAuth, direction: Literal["", "externo", "proprio"] = "", source: str = "", family: str = "",
-             state: str = "", q: str = Query("", max_length=120), page: int = Query(1, ge=1), run_id: uuid.UUID | None = None,
+             state: str = "", q: str = Query("", max_length=120), page: int = Query(1, ge=1, le=10000), run_id: uuid.UUID | None = None,
              grupo: GROUPS = ""):
     run = _run(db, auth, run_id)
     query = _coverage_query(run, direction, source, family, state, q, grupo)
@@ -186,7 +186,7 @@ def _pair_row(pair, ext_title, own_title, allowed):
 
 @router.get("/pairs")
 def pairs(db: DbSession, auth: CurrentAuth, decision: str = "", family: str = "", own_source: str = "", external_source: str = "",
-          q: str = Query("", max_length=120), fila: bool = False, preco: Literal["", "comparavel"] = "", page: int = Query(1, ge=1),
+          q: str = Query("", max_length=120), fila: bool = False, preco: Literal["", "comparavel"] = "", page: int = Query(1, ge=1, le=10000),
           run_id: uuid.UUID | None = None):
     run = _run(db, auth, run_id)
     query = _pairs_query(run, decision, family, own_source, external_source, q, fila, preco)
@@ -266,7 +266,7 @@ SEVERITY_RANK = case({"alta": 0, "media": 1, "baixa": 2}, value=CmpIssue.severit
 
 @router.get("/issues")
 def issues(db: DbSession, auth: CurrentAuth, source: str = "", side: Literal["", "externo", "proprio"] = "", code: str = "",
-           category: str = "", severity: str = "", family: str = "", q: str = Query("", max_length=120), page: int = Query(1, ge=1),
+           category: str = "", severity: str = "", family: str = "", q: str = Query("", max_length=120), page: int = Query(1, ge=1, le=10000),
            run_id: uuid.UUID | None = None):
     run = _run(db, auth, run_id)
     query = _issues_query(run, source, side, code, category, severity, family, q)

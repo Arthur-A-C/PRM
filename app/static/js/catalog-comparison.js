@@ -141,7 +141,7 @@
       const data = await latest('pairs', request('/pairs?' + q));
       if (!data) return;
       $('[data-cmp-pairs-count]').textContent = `${fmt(data.total)} pares`;
-      $('[data-cmp-pairs]').innerHTML = data.itens.map((p) => `<tr><td><button type="button" class="cmp-link" data-pair="${p.id}">${esc(p.externo)}</button><small>${esc(p.titulo_externo)}</small></td><td>${esc(p.proprio)}<small>${esc(p.titulo_proprio)}</small></td><td>${esc(p.familia)}</td><td>${badge(p.decisao, p.decisao_rotulo)}${p.origem_decisao === 'revisao' ? ' <small>revisão humana</small>' : ''}</td><td class="cmp-reason">${esc(p.motivo)}<small>recuperado por ${esc(p.recuperacao.join(', '))}</small></td><td>${priceCell(p.preco)}</td></tr>`).join('') || '<tr><td colspan="6" class="cmp-empty">Nenhum par com estes filtros.</td></tr>';
+      $('[data-cmp-pairs]').innerHTML = data.itens.map((p) => `<tr><td><button type="button" class="cmp-link" data-pair="${esc(p.id)}">${esc(p.externo)}</button><small>${esc(p.titulo_externo)}</small></td><td>${esc(p.proprio)}<small>${esc(p.titulo_proprio)}</small></td><td>${esc(p.familia)}</td><td>${badge(p.decisao, p.decisao_rotulo)}${p.origem_decisao === 'revisao' ? ' <small>revisão humana</small>' : ''}</td><td class="cmp-reason">${esc(p.motivo)}<small>recuperado por ${esc(p.recuperacao.join(', '))}</small></td><td>${priceCell(p.preco)}</td></tr>`).join('') || '<tr><td colspan="6" class="cmp-empty">Nenhum par com estes filtros.</td></tr>';
       bindPairs($('[data-cmp-pairs]'));
       pagination($('[data-cmp-pairs-pages]'), data.total, page, data.por_pagina, loadPairs);
     } catch (error) { message(error.message, 'error'); }
@@ -154,7 +154,7 @@
       const data = await latest('queue', request('/pairs?' + q));
       if (!data) return;
       $('[data-cmp-queue-count]').textContent = `${fmt(data.total)} candidatos aguardando revisão`;
-      $('[data-cmp-queue]').innerHTML = data.itens.map((p) => `<tr><td>${esc(p.externo)}<small>${esc(p.titulo_externo)}</small></td><td>${esc(p.proprio)}<small>${esc(p.titulo_proprio)}</small></td><td>${esc(p.familia)}</td><td class="cmp-reason">${esc(p.motivo)}</td><td><button type="button" class="button-secondary" data-pair="${p.id}">${canReview ? 'Revisar' : 'Ver'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="cmp-empty">Fila vazia para estes filtros.</td></tr>';
+      $('[data-cmp-queue]').innerHTML = data.itens.map((p) => `<tr><td>${esc(p.externo)}<small>${esc(p.titulo_externo)}</small></td><td>${esc(p.proprio)}<small>${esc(p.titulo_proprio)}</small></td><td>${esc(p.familia)}</td><td class="cmp-reason">${esc(p.motivo)}</td><td><button type="button" class="button-secondary" data-pair="${esc(p.id)}">${canReview ? 'Revisar' : 'Ver'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="cmp-empty">Fila vazia para estes filtros.</td></tr>';
       bindPairs($('[data-cmp-queue]'));
       pagination($('[data-cmp-queue-pages]'), data.total, page, data.por_pagina, loadQueue);
     } catch (error) { message(error.message, 'error'); }

@@ -35,12 +35,11 @@ class PreviewBasicAuth:
 
         async def guarded_send(message) -> None:
             if message["type"] == "http.response.start":
-                headers = list(message.get("headers", ()))
-                headers.extend([
-                    (b"cache-control", b"no-store"),
-                    (b"referrer-policy", b"no-referrer"),
-                    (b"x-robots-tag", b"noindex, nofollow"),
-                ])
+                # Sobrepõe (não duplica) o que a aplicação já enviou para estes cabeçalhos.
+                forced = {b"cache-control": b"no-store", b"referrer-policy": b"no-referrer",
+                          b"x-robots-tag": b"noindex, nofollow"}
+                headers = [(k, v) for k, v in message.get("headers", ()) if k.lower() not in forced]
+                headers.extend(forced.items())
                 message = {**message, "headers": headers}
             await send(message)
 

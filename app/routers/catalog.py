@@ -50,7 +50,7 @@ def products(
     price_min: Decimal | None = Query(default=None, ge=0),
     price_max: Decimal | None = Query(default=None, ge=0),
     include_excluded: bool = False,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=10000),
     page_size: int = Query(default=100, ge=1, le=200),
 ) -> dict:
     if q and len(q.split()) > 8:
@@ -132,7 +132,7 @@ def catalog_gaps(
     company: str | None = Query(default=None, max_length=50),
     gap_type: str | None = Query(default=None, pattern="^(brand|family)$"),
     gap_key: str | None = Query(default=None, max_length=255),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=10000),
 ) -> dict:
     matching = catalog_match_report(
         db, auth.user.organization_id, competitor_code=company, limit=1
@@ -149,7 +149,7 @@ def comparable_portfolio(
     db: DbSession,
     macro: str = Query(default="", max_length=255),
     signal: str = Query(default="", max_length=40),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=10000),
 ) -> dict:
     snapshot = load_snapshot(db, auth.user.organization_id)
     if snapshot is None:

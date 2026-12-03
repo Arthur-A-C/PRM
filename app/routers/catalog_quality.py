@@ -37,7 +37,7 @@ def summary(auth: CurrentAuth):
 
 
 @router.get('/api/v1/catalog-quality/products')
-def products(auth: CurrentAuth, page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=100),
+def products(auth: CurrentAuth, page: int = Query(1, ge=1, le=10000), size: int = Query(50, ge=1, le=100),
              catalog: str = '', manufacturer: str = '', category: str = '', problem: str = '', q: str = Query('', max_length=200),
              minimum: float = Query(0, ge=0, le=100), maximum: float = Query(100, ge=0, le=100)):
     path = artifact(auth)

@@ -54,6 +54,13 @@ def create_login_session(db: Session, user: User, settings: Settings, *, request
     raw_token = new_secret()
     raw_csrf = new_secret()
     now = now_utc()
+    previous = request.cookies.get(settings.session_cookie_name) if request is not None else None
+    if previous:
+        # Novo login no mesmo navegador: a sessão antiga (cujo cookie será sobrescrito) é encerrada no servidor.
+        old = db.scalar(select(LoginSession).where(LoginSession.token_hash == hash_secret(previous),
+                                                   LoginSession.revoked_at.is_(None)))
+        if old is not None:
+            old.revoked_at, old.revoked_reason = now, "novo login"
     login_session = LoginSession(
         user_id=user.id,
         token_hash=hash_secret(raw_token),

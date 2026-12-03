@@ -34,6 +34,8 @@ SECURITY_HEADERS = (
     (b"permissions-policy", b"camera=(), geolocation=(), payment=(), usb=(), microphone=(self)"),
 )
 HSTS = (b"strict-transport-security", b"max-age=31536000")
+# Páginas e APIs carregam token CSRF e dados comerciais: nunca em cache de navegador/proxy (exceto /static).
+NO_STORE = (b"cache-control", b"no-store")
 
 
 class SecurityHeadersMiddleware:
@@ -45,12 +47,13 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
         https = scope.get("scheme") == "https"
+        static = scope.get("path", "").startswith("/static/")
 
         async def send_with_headers(message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", ()))
                 present = {name.lower() for name, _ in headers}
-                extra = SECURITY_HEADERS + ((HSTS,) if https else ())
+                extra = SECURITY_HEADERS + ((HSTS,) if https else ()) + (() if static else (NO_STORE,))
                 headers.extend(item for item in extra if item[0] not in present)
                 message = {**message, "headers": headers}
             await send(message)

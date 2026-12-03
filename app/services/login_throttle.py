@@ -11,6 +11,8 @@ Regras, dentro da janela PRM_LOGIN_WINDOW_MINUTES (padrão 15 min). Só falhas c
   3. conta, de qualquer IP: PRM_LOGIN_MAX_FAILURES_GLOBAL (50) falhas desde o último login correto (ataque distribuído).
      Valor alto de propósito: bloquear o dono exige um atacante com muitos IPs, e mesmo assim só por uma janela.
   4. 2º fator: PRM_MFA_MAX_FAILURES (10) códigos errados da conta, de qualquer IP, na janela (força bruta no TOTP).
+  5. 2º fator, ataque lento: PRM_MFA_LOCKOUT_FAILURES (30) erros desde o último login completo travam o 2FA da conta
+     por PRM_MFA_LOCKOUT_HOURS (24 h) a partir do último erro. O dono destrava com um gestor redefinindo o 2FA.
 Senha correta seguida de 2FA pendente fica registrada como success/stage='password' e NÃO zera as regras 1 e 3:
 só o login completo zera (senão quem tem a senha zeraria o limite a cada tentativa de código).
 O IP vem de request.client, que o uvicorn só troca pelo X-Forwarded-For quando a conexão chega do gateway confiável
@@ -33,6 +35,7 @@ from app.services.security import normalize_email
 
 logger = logging.getLogger("prm.auth")
 RETENTION = timedelta(days=90)
+MFA_LOCKOUT_LOOKBACK = timedelta(days=7)
 
 
 def _utc(value: datetime) -> datetime:
@@ -84,8 +87,18 @@ def mfa_retry_after(db: Session, settings: Settings, email: str) -> int:
     email = normalize_email(email)[:320]
     now = datetime.now(timezone.utc)
     window = timedelta(minutes=settings.login_window_minutes)
-    wait = _wait(db, (LoginAttempt.email == email, LoginAttempt.stage.in_(("totp", "recovery"))), now - window,
-                 settings.mfa_max_failures, window, now)
+    code_stage = LoginAttempt.stage.in_(("totp", "recovery"))
+    wait = _wait(db, (LoginAttempt.email == email, code_stage), now - window, settings.mfa_max_failures, window, now)
+    # Trava progressiva: muitos erros desde o último login completo (ataque lento, abaixo do limite da janela).
+    # Ao atingir mfa_lockout_failures erros desde o último login completo (até 7 dias), cada novo erro trava o 2FA da
+    # conta por mfa_lockout_hours a partir do ÚLTIMO erro: o atacante fica com ~1 palpite por dia.
+    since = _last_success(db, email, now - MFA_LOCKOUT_LOOKBACK)
+    failures = db.scalar(select(func.count()).select_from(LoginAttempt).where(
+        LoginAttempt.email == email, code_stage, LoginAttempt.outcome == "failure", LoginAttempt.attempted_at > since))
+    if failures >= settings.mfa_lockout_failures:
+        latest = db.scalar(select(func.max(LoginAttempt.attempted_at)).where(
+            LoginAttempt.email == email, code_stage, LoginAttempt.outcome == "failure", LoginAttempt.attempted_at > since))
+        wait = max(wait, (_utc(latest) + timedelta(hours=settings.mfa_lockout_hours) - now).total_seconds())
     return math.ceil(wait) if wait > 0 else 0
 
 
@@ -96,6 +109,6 @@ def record(db: Session, request, email: str, outcome: str, user_id=None, stage: 
     db.add(LoginAttempt(attempted_at=datetime.now(timezone.utc), email=normalize_email(email)[:320], ip=ip,
                         user_agent=agent, outcome=outcome, user_id=user_id, stage=stage))
     if outcome != "success":
-        logger.warning("login %s stage=%s email=%s ip=%s", outcome, stage or "password", normalize_email(email)[:320], ip)
+        logger.warning("login %s stage=%s email=%r ip=%s", outcome, stage or "password", normalize_email(email)[:320], ip)
     if random.random() < 0.01:  # limpeza ocasional, barata com o índice em attempted_at
         db.execute(delete(LoginAttempt).where(LoginAttempt.attempted_at < datetime.now(timezone.utc) - RETENTION))

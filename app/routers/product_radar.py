@@ -473,7 +473,7 @@ def product_query(db, auth, q="", comparison_status="", opportunity_status="", p
 
 @router.get("/products")
 def products(db: DbSession, auth: CurrentAuth, q: str = "", comparison_status: str = "", opportunity_status: str = "",
-             priority: str = "", search_id: uuid.UUID | None = None, page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=100),
+             priority: str = "", search_id: uuid.UUID | None = None, page: int = Query(1, ge=1, le=10000), page_size: int = Query(24, ge=1, le=100),
              novelty_kind: str = Query("", max_length=30), segment: str = Query("", max_length=120),
              order: Literal["relevance", "recent", "novelty", "category", "sources"] = "recent",
              equivalence: Literal["", "confirmed", "possible", "incompatible"] = ""):
@@ -560,7 +560,7 @@ def _our_items(db, organization_id, item_ids):
 
 @router.get("/equivalents")
 def equivalents(db: DbSession, auth: CurrentAuth, level: Literal["", "confirmed", "possible", "incompatible"] = "",
-                new_brand: bool = False, q: str = Query("", max_length=120), page: int = Query(1, ge=1),
+                new_brand: bool = False, q: str = Query("", max_length=120), page: int = Query(1, ge=1, le=10000),
                 page_size: int = Query(24, ge=1, le=100), search_id: uuid.UUID | None = None):
     """Produtos equivalentes encontrados: o produto descoberto ao lado do item nosso, com a comparação dos atributos.
     Padrão: equivalências confirmadas e possíveis (estas sinalizadas para validação)."""

@@ -110,7 +110,7 @@ class PublicClient:
         self.settings, self.guard, self.clock = settings, guard, clock
         self.client = httpx.Client(transport=transport or make_transport(), follow_redirects=False, trust_env=False,
             timeout=httpx.Timeout(settings.radar_fetch_timeout_seconds),
-            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,application/xml,text/xml,text/plain"})
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,application/xml,text/xml,text/plain", "Accept-Encoding": "identity"})
 
     def close(self): self.client.close()
 

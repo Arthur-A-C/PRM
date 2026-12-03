@@ -138,6 +138,12 @@ class Settings(BaseSettings):
     mfa_valid_window: int = Field(default=1, ge=0, le=2)
     # Códigos 2FA errados por conta (qualquer IP) dentro de PRM_LOGIN_WINDOW_MINUTES.
     mfa_max_failures: int = Field(default=10, ge=3, le=100)
+    # Corpo máximo de POST/PUT/PATCH/DELETE sem sessão válida (login, 2FA): app/services/body_limit.py.
+    anonymous_body_limit_kib: int = Field(default=1024, ge=16, le=65536)
+    # Trava progressiva do 2º fator: N códigos errados desde o último login completo (em até 7 dias) bloqueiam o
+    # 2FA da conta por mfa_lockout_hours a partir do último erro. Sem isso, 10 erros/15 min deixam ~960 palpites/dia.
+    mfa_lockout_failures: int = Field(default=30, ge=10, le=500)
+    mfa_lockout_hours: int = Field(default=24, ge=1, le=168)
     mfa_recovery_codes: int = Field(default=10, ge=5, le=20)
     # Reautenticação (senha + 2FA, se ativo) vale por este tempo para ações sensíveis.
     reauth_minutes: int = Field(default=10, ge=1, le=60)

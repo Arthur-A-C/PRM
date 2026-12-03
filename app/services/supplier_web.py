@@ -381,7 +381,7 @@ def crawl(start, settings, transport=None, clock=time.monotonic):
     warnings, pages = [], []
     with httpx.Client(transport=transport or make_transport(), follow_redirects=False, trust_env=False,
                       timeout=httpx.Timeout(settings.supplier_ai_fetch_timeout_seconds),
-                      headers={'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml'}) as client:
+                      headers={'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml', 'Accept-Encoding': 'identity'}) as client:
         try:
             final, body = fetch(client, url, settings.supplier_ai_page_max_bytes)
         except FetchError as exc:

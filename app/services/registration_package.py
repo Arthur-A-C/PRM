@@ -43,6 +43,8 @@ def process_image(content: bytes, *, rotation: int = 0, size: int | None = 1200,
         raise ValueError("Configuração de imagem inválida.")
     _verified(content, 25)
     with Image.open(io.BytesIO(content)) as source:
+        if source.width * source.height > 60_000_000:
+            raise ValueError("Imagem acima de 60 megapixels.")
         image = ImageOps.exif_transpose(source)
         image = image.rotate(-rotation, expand=True)
         if size:

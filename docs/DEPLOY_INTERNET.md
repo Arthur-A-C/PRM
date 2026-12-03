@@ -146,6 +146,34 @@ Teste externo de TLS: <https://www.ssllabs.com/ssltest/>. Nota esperada: A.
   Ambos revogam as sessões.
 - **Criação de contas.** Gestor cria gestor e vendedor; só desenvolvedor cria desenvolvedor.
 
+- **Envio sem login.** Requisição sem sessão válida aceita no máximo 1 MiB de corpo (`PRM_ANONYMOUS_BODY_LIMIT_KIB`),
+  conferido antes de qualquer leitura: ninguém de fora derruba a API mandando um JSON gigante para o login.
+- **2FA contra tentativa lenta.** Além de 10 erros por 15 min, 30 códigos errados desde o último login completo travam
+  o 2FA da conta por 24 h a partir do último erro (`PRM_MFA_LOCKOUT_FAILURES`, `PRM_MFA_LOCKOUT_HOURS`). Para destravar
+  antes, um gestor redefine o 2FA da pessoa.
+- **Novo login no mesmo navegador** encerra a sessão anterior daquele navegador. Páginas e APIs saem com
+  `Cache-Control: no-store`.
+
+### Antes de abrir para a internet (revisão de segurança de 03/12/2026)
+
+Obrigatório:
+
+1. Todo gestor e desenvolvedor ativa o 2FA **pela rede interna**. Depois, a política passa a exigir 2FA desses cargos e
+   `PRM_STORE_STRONG_AUTH=enforce`. Sem isso, quem descobrir uma senha entra, e se o 2FA for exigido antes da
+   inscrição, quem tiver a senha cadastra o próprio autenticador.
+2. Reavaliar com o gestor as decisões tomadas para a rede interna: quatro olhos desligado e sessões de 7 dias sem
+   expiração por inatividade (na internet, sugerido `PRM_SESSION_IDLE_MINUTES=480`).
+
+Recomendado:
+
+3. A API e os workers usam o usuário `prm` do PostgreSQL, que é superusuário. Criar um papel dono sem superusuário
+   (como já existe `prm_radar`) e deixar o superusuário só para o `migrate`. Exige janela de manutenção.
+4. Caddy: `request_body` grande (1100 MB) e `read_body 30m` só nas rotas de envio, 2 MB/60 s no resto; `/tmp` da API
+   em tmpfs com limite.
+5. A leitura de site de fornecedor (IA) roda dentro da API, que guarda as credenciais das lojas. A proteção contra SSRF
+   foi conferida e está correta; mover essa coleta para um worker sem segredos (como o do Radar) reduz o risco.
+6. Fixar imagens por digest e rodar `pip-audit` no `requirements.txt` a cada release.
+
 ## 7. Logs e monitoramento
 
 - **Logs de cada serviço:** `docker compose logs -f api` (o mesmo vale para os outros serviços). Cada serviço guarda

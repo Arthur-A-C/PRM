@@ -183,6 +183,8 @@ def document_sources(path, suffix, document, settings):
         sources.append({**base, 'id': 'D1', 'text': re.sub(r'[ \t]+', ' ', text).strip()[:limit * 3]})
     elif suffix == '.xlsx':
         import openpyxl
+        from app.services.xlsx_guard import check_xlsx_package
+        check_xlsx_package(raw)
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
         try:
             for index, sheet in enumerate(book.worksheets[:pages], 1):
