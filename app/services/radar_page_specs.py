@@ -21,6 +21,7 @@ SKIP_WORDS = ("nav", "navbar", "menu", "footer", "breadcrumb", "cookie", "newsle
 # "site-footer", "nav_menu" e também nomes em CamelCase de componentes ("ProductFilter-module__x").
 SKIP_MARKERS = re.compile(r"(?:^|[\s_-])(?:%s)(?:$|[\s_-])|(?:%s)(?![a-z])" % (
     "|".join(SKIP_WORDS), "|".join(w.capitalize() for w in SKIP_WORDS)), 0)
+STOP_LABELS = {"anterior", "proximo", "próximo", "previous", "next", "voltar", "back", "leia mais", "read more"}
 STOP_VALUES = {"print", "share", "imprimir", "compartilhar", "download", "baixar", "compare", "comparar", "ver mais", "see more"}
 CODE_LIKE = re.compile(r"^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9]+(?:[-./][A-Za-z0-9]+){1,}$")
 LEAF_LIMIT = 8   # rótulo e valor são blocos simples; um bloco com muitas subpartes é uma seção, não um valor
@@ -134,6 +135,7 @@ def _label_ok(label, value):
     return (label and value and label != value and len(label) <= MAX_LABEL and re.match(r"[A-Za-zÀ-ÿ]", label)
             and not label.endswith((".", "!", "?")) and len(label.split()) <= 10
             and value.casefold() not in STOP_VALUES and not CODE_LIKE.match(label)   # código = cartão de outro produto
+            and label.casefold() not in STOP_LABELS                                  # navegação entre posts do blog
             and not set(re.findall(r"[a-z]+", label.casefold())) & set(SKIP_WORDS))   # "Product Filter", "Share"
 
 

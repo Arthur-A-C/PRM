@@ -367,8 +367,16 @@ def canonical_key(product, *, brand_scoped=False):
     if part and strength == "strong" and not brand_scoped: identity = f"part:*:{part}"
     elif part and strength: identity = f"part:{brand}:{part}"
     elif model and brand: identity = f"model:{brand}:{model}"
+    elif model and product.get("shared_page"):
+        # Vários produtos na mesma URL (cartões de listagem, API do site) sem marca nem código forte: o modelo dentro do
+        # site separa um do outro (sem isso todos virariam um produto só, identificado pela URL).
+        identity = f"model:site:{site_of(product.get('source_url', ''))}:{model}"
     else: identity = "url:" + canonical_url(product.get("source_url", ""))
     return _key(identity)
+
+
+def site_of(url):
+    return (urlsplit(url or "").hostname or "").lower().removeprefix("www.")
 
 
 def matches_criteria(product, criteria):

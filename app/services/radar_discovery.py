@@ -1,4 +1,5 @@
 """Modular, bounded public-web discovery providers for Product Radar."""
+import html
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -10,7 +11,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from app.services.radar_extract import canonical_url, extract_product, matches_criteria, page_links
+from app.services.radar_extract import canonical_url, clean, extract_product, matches_criteria, page_links
 from app.services.supplier_web import Blocked, check_url, make_transport, same_site, site_host
 
 USER_AGENT = "PRM-Radar/1.0 (inteligencia de mercado; metadados publicos)"
@@ -140,6 +141,33 @@ class PublicClient:
                 raise DiscoveryError("Falha de rede ou tempo esgotado") from None
         raise DiscoveryError("Redirecionamentos demais")
 
+    def fetch_json(self, method, url, *, params=None, body=None, allowed_site=None, max_bytes=None):
+        """Leitura de API pública (JSON). Sem redirecionamento: resposta diferente de 200 JSON vira None."""
+        if method not in {"GET", "POST"}: raise ValueError("Método não permitido.")
+        url = self.guard(url)
+        if allowed_site and not same_site(url, allowed_site):
+            raise Blocked("API em outro domínio foi bloqueada.")
+        self.client.cookies.clear()
+        headers = {"Accept": "application/json, text/plain, */*"}
+        try:
+            with self.client.stream(method, url, params=params, json=body, headers=headers) as response:
+                if response.status_code == 429 or (response.status_code == 503 and response.headers.get("retry-after")):
+                    raise RateLimited(response.status_code, retry_after_seconds(response.headers.get("retry-after")))
+                if response.status_code != 200 or "json" not in response.headers.get("content-type", "").lower():
+                    return None
+                deadline = self.clock() + 2 * self.settings.radar_fetch_timeout_seconds
+                text = _read_response(response, max_bytes or self.settings.radar_sitemap_max_bytes, deadline, self.clock)
+        except (httpx.TimeoutException, httpx.RequestError) as exc:
+            cause = exc.__cause__ or exc.__context__
+            if isinstance(cause, Blocked): raise cause
+            return None
+        from app.services.radar_api import json_or_none
+        return json_or_none(text)
+
+
+SPA_MARKERS = ("__NUXT__", "__NEXT_DATA__", "/_nuxt/", "/_next/", "data-reactroot", 'id="app"', 'id="root"', "ng-version",
+               'type="module"')
+
 
 class ConfiguredSiteProvider:
     code = "configured_site"
@@ -262,6 +290,14 @@ class ConfiguredSiteProvider:
             # Coleta do site inteiro (Web Scraping de Concorrentes): todos os produtos que o site publica, até o limite
             # de produtos e o tempo máximo da coleta; o rastreamento segue links por todo o site (não só um nível).
             full = bool((criteria or {}).get("full_site"))
+            if full and not (source.config or {}).get("seed_urls"):
+                # Antes do HTML: APIs públicas do próprio site (lojas WooCommerce/Shopify, sites montados por API).
+                api_products = self._api_products(client, source, base, robots, delay, limit, cancelled, result)
+                if api_products:
+                    for product in api_products:
+                        if matches_criteria(product, criteria): result.products.append(product)
+                    self._report(result, "", force=True)
+                    return result
             candidates = self._sitemap_urls(client, source, robots, result.notes, delay, full=full)
             # Concorrente (Web Scraping de Concorrentes): as URLs de catálogo informadas são listagens; os links de produto
             # dessas páginas entram na fila (um nível, mesmo site, mesmo orçamento de páginas, robots.txt em cada URL).
@@ -288,6 +324,7 @@ class ConfiguredSiteProvider:
                                     + (f"; {len(hints)} com cara de produto" if hints and not seeded else "") + ").")
             self._report(result, "", force=True)
             harvested = set()
+            card_pages = 0
             index = 0
             while index < len(queue):
                 origin = queue[index]; index += 1
@@ -312,6 +349,11 @@ class ConfiguredSiteProvider:
                         result.drop(DROP_REDIRECT, url); continue
                     product = extract_product(final, body, source.name)
                     if product and matches_criteria(product, criteria): result.products.append(product)
+                    # Listagem com cartões de produto sem página própria (ex.: "MS-36-12 / Tensão: 12 V / Corrente: 3 A").
+                    cards = [] if product else self._cards(final, body, source.name)
+                    for card in cards:
+                        if matches_criteria(card, criteria) and len(result.products) < limit: result.products.append(card)
+                    if cards: card_pages += 1
                     links = []
                     if follow and not product and (full or origin not in harvested):
                         host = site_host(urlsplit(base).hostname)
@@ -320,6 +362,7 @@ class ConfiguredSiteProvider:
                         links.sort(key=lambda u: not any(h in urlsplit(u).path.lower() for h in PRODUCT_PATH_HINTS))
                         for link in links[:max(0, budget - len(queue))]:
                             queue.append(link); queued.add(link); harvested.add(link)
+                    if cards: continue
                     if not (product and matches_criteria(product, criteria)):
                         # Listagem = a página aponta para páginas "abaixo" dela (/hmi/ext2 -> /hmi/ext2/CM-eXT2-07-C-DF).
                         own = urlsplit(final).path.rstrip("/") + "/"
@@ -330,6 +373,9 @@ class ConfiguredSiteProvider:
                     raise
                 except (DiscoveryError, Blocked) as exc:
                     result.errors.append({"url": url, "error": str(exc)[:240]})
+            if card_pages:
+                result.notes.append(f"{card_pages} página(s) de listagem com cartões de produto (sem página própria por "
+                                    "produto): cada cartão virou um produto.")
             self._report(result, "", force=True)
             if not candidates:
                 result.limitations.append("Nenhuma URL de produto foi encontrada no sitemap, nas sementes ou na página inicial.")
@@ -343,6 +389,66 @@ class ConfiguredSiteProvider:
         finally:
             client.close()
 
+
+    @staticmethod
+    def _cards(url, body, company):
+        from app.services.radar_cards import listing_cards
+        match = re.search(r"<title[^>]*>(.*?)</title>", body[:300_000], re.I | re.S)
+        try:
+            return listing_cards(url, body, company, html.unescape(match[1]) if match else "")
+        except Exception:      # HTML hostil: a página segue sem cartões
+            return []
+
+    def _api_products(self, client, source, base, robots, delay, limit, cancelled, result):
+        """APIs públicas do próprio site (WooCommerce, Shopify, API de SPA). Lista vazia = segue o rastreamento de HTML."""
+        from app.services import radar_api
+        host = urlsplit(base).hostname
+        domain = radar_api.registrable(host)
+        robots_by_host = {site_host(host): robots}
+        calls = [0]
+
+        def allowed(url):
+            target = site_host(urlsplit(url).hostname)
+            if target not in robots_by_host:
+                parsed, limitation = self._robots(client, url)
+                robots_by_host[target] = False if limitation == "unreachable" else parsed
+            rules = robots_by_host[target]
+            return rules is not False and (rules is None or rules.can_fetch(USER_AGENT, url))
+
+        def pace():
+            if calls[0] and delay: self.sleeper(delay)
+            calls[0] += 1
+
+        def fetch(method, url, params=None, body=None):
+            if not radar_api.same_domain(url, base) or not allowed(url): return None
+            pace()
+            try:
+                return client.fetch_json(method, url, params=params, body=body, allowed_site=domain)
+            except (DiscoveryError, Blocked):
+                return None
+
+        def get_text(url):
+            if not radar_api.same_domain(url, base) or not allowed(url): return ""
+            pace()
+            try:
+                return client.get(url, allowed_site=domain, max_bytes=3_000_000)[1]
+            except (DiscoveryError, Blocked):
+                return ""
+
+        home = get_text(base)
+        lowered = home.lower()
+        found = []
+        if "wp-json" in lowered or "woocommerce" in lowered:
+            found = radar_api.woocommerce_products(fetch, base, source.name, limit, cancelled, result.notes)
+        if not found and "shopify" in lowered:
+            found = radar_api.shopify_products(fetch, base, source.name, limit, cancelled, result.notes)
+        visible = len(re.sub(r"\s+", " ", re.sub(r"<script.*?</script>|<style.*?</style>|<[^>]+>", " ", home, flags=re.S | re.I)))
+        strong = any(m.lower() in lowered for m in SPA_MARKERS[:6])
+        if not found and (strong or (any(m.lower() in lowered for m in SPA_MARKERS) and visible < 2000)):
+            found = radar_api.spa_products(fetch, get_text, base, home, source.name, limit, cancelled, result.notes,
+                                           clean(source.name, 120))
+        if found: result.pages += calls[0]     # sem API reconhecida, as sondagens não contam como páginas lidas
+        return found
 
     def _catalog(self, client, source, criteria, limit, cancelled, robots, delay, adapter, result, deadline=None):
         """Fonte "catálogo de fabricante": varre categorias, séries, paginação e páginas de modelo do próprio site."""
