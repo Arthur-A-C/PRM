@@ -56,6 +56,9 @@ def test_spa_api_discovery_reads_only_same_domain_read_endpoints():
     assert paths[0] == "/product/getProduct" and "/product/submitSample" not in paths and "/user/deleteProduct" not in paths
     assert registrable("en.trelin.cn") == "trelin.cn" and registrable("loja.neoyama.com.br") == "neoyama.com.br"
     assert same_domain("https://api.trelin.cn/x", "https://en.trelin.cn/") and not same_domain("https://trelin.cn.evil.io/", "https://en.trelin.cn/")
+    # Hospedagem compartilhada, sufixo público desconhecido e IP: o escopo não se alarga para o "domínio pai".
+    assert not same_domain("https://vitima.github.io/api", "https://concorrente.github.io/")
+    assert not same_domain("https://outro.co.xx/api", "https://loja.co.xx/") and registrable("10.0.0.5") == "10.0.0.5"
 
 
 def test_api_records_are_mapped_to_products():
@@ -129,3 +132,17 @@ def test_woocommerce_store_api_lists_the_whole_store():
     product = result.products[0]
     assert product["part_number"] == "FT-2405" and product["price"] == 159.9 and product["category"] == "Fontes"
     assert product["specifications"] == {"Tensão": "24 V"} and product["source_url"] == "https://loja.example/produto/ft-2405"
+
+
+def test_api_product_links_outside_the_site_are_not_trusted():
+    from app.services.radar_api import _own_url
+    assert _own_url("https://golpe.example/p", "https://loja.example/") == "https://loja.example/"
+    assert _own_url("/produto/x", "https://loja.example/") == "https://loja.example/produto/x"
+
+
+def test_huge_listing_stays_cheap():
+    import time
+    page = neoyama_like([(f"AB-{i:05d}", "Tensão: 24 V<br>Corrente: 2 A") for i in range(3000)])
+    started = time.monotonic()
+    products = listing_cards("https://loja.example/produtos/fontes/", page, "Loja", "Fontes")
+    assert 0 < len(products) <= 500 and time.monotonic() - started < 15

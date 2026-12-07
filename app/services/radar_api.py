@@ -45,10 +45,25 @@ TWO_LEVEL_SUFFIXES = {"com.br", "net.br", "org.br", "ind.br", "eng.br", "com.cn"
                       "co.jp", "co.kr", "com.tw", "com.hk", "com.mx", "com.ar", "co.in", "com.sg", "co.za"}
 
 
+# Domínios onde cada cliente tem o próprio subdomínio: o escopo nunca se alarga para o domínio pai.
+SHARED_HOSTING = ("github.io", "herokuapp.com", "vercel.app", "netlify.app", "pages.dev", "blogspot.com", "wordpress.com",
+                  "myshopify.com", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
+                  "wixsite.com", "squarespace.com", "webflow.io", "onrender.com", "fly.dev", "appspot.com")
+
+
 def registrable(host):
-    parts = (host or "").lower().rstrip(".").removeprefix("www.").split(".")
+    """Domínio que o site controla (en.trelin.cn -> trelin.cn). Conservador: IP, hospedagem compartilhada ou sufixo
+    público de dois níveis desconhecido ("algo.co.xx") ficam no host exato."""
+    host = (host or "").lower().rstrip(".").removeprefix("www.")
+    if not host or re.fullmatch(r"[\d.]+|\[?[0-9a-f:]+\]?", host):
+        return host
+    if any(host == s or host.endswith("." + s) for s in SHARED_HOSTING):
+        return host
+    parts = host.split(".")
     if len(parts) >= 3 and ".".join(parts[-2:]) in TWO_LEVEL_SUFFIXES:
         return ".".join(parts[-3:])
+    if len(parts) >= 3 and len(parts[-2]) <= 3 and len(parts[-1]) == 2:
+        return host                      # possível sufixo público de dois níveis fora da lista: não alarga
     return ".".join(parts[-2:])
 
 
@@ -123,6 +138,12 @@ def record_product(record, *, page_url, source_company, site_brand=""):
             "language": "", "specifications": specs, "shared_page": True, "api": True}
 
 
+def _own_url(url, base_url):
+    """Link do produto informado pela API só quando é do próprio site; senão, a página inicial."""
+    value = canonical_url(url or "", base_url)
+    return value if value and same_domain(value, base_url) else canonical_url(base_url)
+
+
 # ----------------------------------------------------------------------------------------------- plataformas conhecidas
 def woocommerce_products(fetch, base_url, source_company, limit, cancelled, notes):
     prefix = urlsplit(base_url).path.rstrip("/")
@@ -148,7 +169,7 @@ def woocommerce_products(fetch, base_url, source_company, limit, cancelled, note
                              "model": "", "part_number": clean(item.get("sku"), 240), "category": " > ".join(categories)[:240],
                              "description": clean_text(item.get("description") or item.get("short_description"), 50_000),
                              "image_url": "", "source_company": clean(source_company, 240),
-                             "source_url": canonical_url(item.get("permalink") or base_url), "price": price,
+                             "source_url": _own_url(item.get("permalink"), base_url), "price": price,
                              "currency": clean(prices.get("currency_code"), 8), "brand_source": "api" if brands else "",
                              "language": "", "specifications": {k: v for k, v in specs.items() if k and v}, "api": True})
         if len(data) < 100: break
@@ -181,7 +202,7 @@ def shopify_products(fetch, base_url, source_company, limit, cancelled, notes):
                              "category": clean(item.get("product_type"), 240),
                              "description": clean_text(item.get("body_html"), 50_000), "image_url": "",
                              "source_company": clean(source_company, 240),
-                             "source_url": canonical_url(urljoin(base_url, "/products/" + str(item.get("handle", "")))),
+                             "source_url": _own_url(urljoin(base_url, "/products/" + str(item.get("handle", ""))), base_url),
                              "price": price, "currency": "", "brand_source": "api" if item.get("vendor") else "",
                              "language": "", "specifications": {k: v for k, v in specs.items() if k and v}, "api": True})
         if len(items) < 250: break

@@ -103,8 +103,18 @@ def listing_cards(url, body, source_company="", page_title=""):
             continue
         code = _code_heading(node)
         if code:
-            headings.append((node, code)); continue
+            headings.append((node, code))
+            if len(headings) > MAX_CARDS: break     # página gigante: para de procurar (custo limitado)
+            continue
         stack.extend(c for c in reversed(node.children) if not isinstance(c, str))
+    # Quantos títulos de cartão há sob cada ancestral (até 4 níveis): calculado uma vez, sem varrer a lista por cartão.
+    under = {}
+    for heading, _ in headings:
+        node = heading.parent
+        for _ in range(4):
+            if node is None: break
+            under[id(node)] = under.get(id(node), 0) + 1
+            node = node.parent
     cards, used = [], set()
     for heading, code in headings[:MAX_CARDS]:
         card = heading.parent
@@ -112,7 +122,7 @@ def listing_cards(url, body, source_company="", page_title=""):
         for _ in range(3):
             if card is None or card is parser.root: break
             specs = _pairs(_lines(card))
-            others = sum(1 for h, _ in headings if h is not heading and _inside(h, card))
+            others = under.get(id(card), 1) - 1
             if others: break
             if specs:
                 if id(card) not in used:
