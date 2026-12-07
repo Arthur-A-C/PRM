@@ -17,6 +17,9 @@ def binding(record, sku, plan):
              "sku": sku, "product_id": plan["product_id"], "snapshot_hash": plan["snapshot_hash"],
              "protected_hash": plan.get("protected_hash"),
              "files_sha256": digest({k: plan[k] for k in ("images", "downloads")})}
+    if plan.get("create"):
+        # Produto novo: o que será criado (payload) já está no Dry Run assinado; a intenção de criar também é selada.
+        bound["create"] = True
     inputs = plan.get("input") or {}
     # Scope and chosen main are signed too: changing either after approval demands a new Dry Run.
     # Plans prepared without a scope keep their original binding.
@@ -35,7 +38,13 @@ def validate(record, sku, plan, *, approval=True, recovery=False):
     dry = plan.get("dry_run") or {}
     if not dry or digest({k: v for k, v in dry.items() if k != "dry_run_sha256"}) != dry.get("dry_run_sha256"):
         raise ValueError("Hash do Dry Run inválido; refaça a prévia.")
-    if (dry.get("scope") != "files_only" or set(dry.get("writable_keys", [])) != {"images", "meta_data"}
+    creating = dry.get("scope") == "create_product"
+    if creating:
+        if (not plan.get("create") or dry.get("action") != "create" or plan.get("product_id") is not None
+                or dry.get("product_id") is not None or dry.get("sku") != sku or not isinstance(dry.get("payload"), dict)
+                or dry["payload"].get("sku") != sku or dry.get("blockers")):
+            raise ValueError("SKU ou plano de criação inválido; nada enviado.")
+    elif (plan.get("create") or dry.get("scope") != "files_only" or set(dry.get("writable_keys", [])) != {"images", "meta_data"}
             or dry.get("sku") != sku or type(plan.get("product_id")) is not int
             or plan["product_id"] != dry.get("product_id") or dry.get("blockers")):
         raise ValueError("SKU, produto ou escopo de arquivos inválido; nada enviado.")

@@ -164,7 +164,37 @@ function registrationSelectionCount(items, choices) {
     if(scope.main&&d.main_options?.length&&REGISTRATION_REPREVIEW.includes(item.state))wrap.append(mainPicker(item));
     return wrap;
   }
+  // Produto novo: o que será criado (texto puro; o HTML da descrição nunca é inserido na página do PRM).
+  function createRun(item){
+    const d=item.dry_run,p=d.product||{},details=el("details",null,"api-dry-run"),img=d.images,docs=d.documents;
+    const sending=img.actions.filter(a=>a.action==="upload").length,adding=docs.actions.filter(a=>a.action==="add").length;
+    details.append(el("summary",`Dry Run · PRODUTO NOVO · SKU ${item.sku} · ${sending} foto(s) · ${adding} documento(s)`+(item.approval?" · Aprovado":"")));
+    details.append(el("p","O produto será criado PUBLICADO na loja, já com as fotos e os documentos abaixo, numa única gravação conferida por releitura.","prm-note"));
+    if(item.blockers.length)details.append(el("h4","Bloqueios"),list(item.blockers));
+    details.append(el("p",item.write_gate||d.write_gate));
+    if(item.state==="review"&&!item.approval&&!item.needs_refresh){
+      const box=el("div",null,"api-choices");box.append(check(item,"approve","Selecionar para aprovação"));details.append(box);
+    }
+    const money=v=>v?"R$ "+Number(v).toLocaleString("pt-BR",{minimumFractionDigits:2}):"—";
+    details.append(el("h4","Dados do produto"),table(["Campo","Valor"],[
+      ["Título",p.name||"—"],["Status","Publicado"],["Categorias",(p.categories||[]).join(" ; ")||"—"],["Marca",p.brand||"—"],
+      ["Preço",money(p.regular_price)],["Preço promocional",money(p.sale_price)],
+      ["Atributos",(p.attributes||[]).map(a=>`${a.name}: ${a.values.join(" | ")}`).join(" · ")||"—"],
+      ["Descrição curta",p.short_description_text||"—"],
+      ["Descrição completa",p.description_chars?`${p.description_text} (${p.description_chars} caracteres de HTML)`:"—"],
+      ["Lido de",(p.sources||[]).join(", ")||"—"]]));
+    details.append(el("h4","Fotos"),table(["Ordem","Arquivo","Tamanho","Ação"],img.actions.map((a,n)=>[n===0?"Principal":"Galeria "+n,a.name,size(a.bytes),actions[a.action]||a.action])));
+    details.append(el("h4","Documentos WCDA"),table(["Label","Arquivo","Tamanho","Ação"],docs.actions.map(a=>[a.label,a.upload_name,size(a.bytes),actions[a.action]||a.action])));
+    if(d.ignored?.length)details.append(el("h4","Ignorados"),list(d.ignored.map(i=>`${i.name}: ${i.reason}`)));
+    if(item.warnings?.length)details.append(el("h4","Avisos"),list(item.warnings));
+    details.append(el("p",`Desfazer: ${d.rollback.strategy} Nenhuma mídia é excluída da biblioteca.`));
+    if(item.result)details.append(el("p",`Resultado: produto ${item.result.product_id} criado, verificado: ${item.result.verified?"sim":"não"}${item.result.permalink?" · "+item.result.permalink:""}.`));
+    if(item.audit?.length)details.append(el("h4","Auditoria"),list(item.audit.map(a=>`${new Date(a.at*1000).toLocaleString("pt-BR")} · ${a.actor} · ${a.event}`)));
+    const raw=el("details");raw.append(el("summary","JSON completo"),el("pre",JSON.stringify(d,null,2)));details.append(raw);
+    return details;
+  }
   function dryRun(item){
+    if(item.dry_run?.scope==="create_product")return createRun(item);
     const d=item.dry_run,details=el("details",null,"api-dry-run"),img=d.images,docs=d.documents;
     const sending=img.actions.filter(a=>a.action==="upload").length,adding=docs.actions.filter(a=>a.action==="add").length;
     details.append(el("summary",`Dry Run · Produto ${item.product_id} · SKU ${item.sku} · ${registrationScopeText(d.registration_scope)} · ${sending} imagem(ns) a enviar · ${adding} documento(s) a incluir`+
@@ -236,7 +266,7 @@ function registrationSelectionCount(items, choices) {
       const pick=el("td");pick.append(check(item,"select","Selecionar "+item.sku));tr.append(pick);
       const [statusLabel,statusTone]=registrationStatus(item);
       [item.sku,null,
-       `${item.existing_images??"—"} imagens / ${item.existing_documents??"—"} documentos`,
+       item.create&&item.dry_run?.scope==="create_product"?"Produto novo":`${item.existing_images??"—"} imagens / ${item.existing_documents??"—"} documentos`,
        item.files.map(f=>`${f.name} (${size(f.bytes)}) ${f.label}`).join(" · "),
        [item.error,registrationFailureText(item),...item.warnings].filter(Boolean).join(" · ")].forEach((text,n)=>{
         const td=document.createElement("td");
@@ -326,9 +356,11 @@ function registrationSelectionCount(items, choices) {
     const skus=registrationSelected(current.items,choices,action);
     if(!skus.length){message("Selecione o SKU desejado na primeira coluna. Nenhum lote será enviado automaticamente.");return;}
     const list=skus.length>12?skus.slice(0,12).join(", ")+` e mais ${skus.length-12}`:skus.join(", ");
-    const question=action==="confirmar" ? {title:"Enviar arquivos para a loja",details:[["Loja",current.company.toUpperCase()],["Produtos",skus.length],["SKUs",list]],
-        warnings:["Envia imagens e documentos aprovados para produtos já cadastrados na loja em produção.","Nome, descrições, preço, estoque e status não são alterados."],confirm:"Enviar arquivos",danger:true} :
-      action==="restaurar" ? {title:"Restaurar vínculos anteriores",details:[["Produtos",skus.length],["SKUs",list]],warnings:["Os vínculos de imagens e documentos voltam ao estado anterior ao envio."],confirm:"Restaurar",danger:true} :
+    const creating=skus.filter(sku=>current.items.find(i=>i.sku===sku)?.dry_run?.scope==="create_product").length;
+    const question=action==="confirmar" ? {title:"Enviar para a loja",details:[["Loja",current.company.toUpperCase()],["Produtos",skus.length],["Produtos novos (criados publicados)",creating||"Nenhum"],["SKUs",list]],
+        warnings:[...(skus.length>creating?["Produtos já cadastrados: envia só imagens e documentos aprovados; nome, descrições, preço, estoque e status não são alterados."]:[]),
+          ...(creating?["Produtos novos: cria o produto PUBLICADO com título, categorias, descrições, atributos, preço, fotos e documentos do Dry Run."]:[])],confirm:"Enviar",danger:true} :
+      action==="restaurar" ? {title:"Restaurar / desfazer",details:[["Produtos",skus.length],["SKUs",list]],warnings:["Produtos já cadastrados: os vínculos de imagens e documentos voltam ao estado anterior ao envio.","Produtos novos: o produto criado vai para a lixeira da loja (só se não foi alterado depois)."],confirm:"Restaurar",danger:true} :
       {title:"Refazer Dry Run",details:[["Produtos",skus.length]],warnings:["Somente leitura na loja; nenhum arquivo é enviado."],confirm:"Refazer Dry Run"};
     post(action,{skus,confirmado:true},question);
   }

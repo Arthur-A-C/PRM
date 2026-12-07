@@ -29,7 +29,7 @@ MIB = 1024 * 1024
 # Same extensions the batch ZIP parsers accept; anything else is skipped by the browser and refused here.
 PROFILES = {
     "imagens": frozenset(FORMATS),
-    "lote": frozenset(IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS | {".csv"}),
+    "lote": frozenset(IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS | {".csv", ".txt", ".html", ".htm"}),
 }
 BACKUP = "Backup-fotos"
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
@@ -80,7 +80,7 @@ def signature_ok(suffix, head):
         return head.startswith(b"AC10")
     if suffix in {".step", ".stp"}:
         return b"ISO-10303-21" in head
-    if suffix in {".csv", ".dxf"}:
+    if suffix in {".csv", ".dxf", ".txt", ".html", ".htm"}:
         return b"\x00" not in head
     return False
 

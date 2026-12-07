@@ -7,7 +7,7 @@
   const IMAGES = [".jpg", ".jpeg", ".png", ".webp"];
   const PROFILES = {
     imagens: [...IMAGES, ".svg"],
-    lote: [...IMAGES, ".pdf", ".zip", ".rar", ".7z", ".step", ".stp", ".dwg", ".dxf", ".csv"],
+    lote: [...IMAGES, ".pdf", ".zip", ".rar", ".7z", ".step", ".stp", ".dwg", ".dxf", ".csv", ".txt", ".html", ".htm"],
   };
   const PARALLEL = 3, RETRIES = 4;
   const csrf = () => document.querySelector('input[name="csrf_token"]')?.value || "";

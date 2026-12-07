@@ -5,9 +5,9 @@
   <header class="prm-page-head">
     <div>
       <p class="eyebrow">Digitalização / Cadastro via API</p>
-      <h2>Arquivos de produtos existentes</h2>
-      <p>Adiciona imagens e documentos WCDA a produtos já cadastrados, localizados por SKU exato. A prévia (Dry Run) só lê a loja.</p>
-      <details class="prm-help"><summary>O que nunca é alterado</summary><p class="prm-note">Nome, descrições, categorias, atributos, preço, estoque e status continuam no fluxo CSV e nunca são enviados por aqui.</p></details>
+      <h2>Arquivos de produtos e produtos novos</h2>
+      <p>Adiciona imagens e documentos WCDA a produtos já cadastrados, localizados por SKU exato. Com a opção Produto novo, cria na loja os SKUs que ainda não existem. A prévia (Dry Run) só lê a loja.</p>
+      <details class="prm-help"><summary>O que nunca é alterado</summary><p class="prm-note">Em produtos que já existem, nome, descrições, categorias, atributos, preço, estoque e status nunca são enviados por aqui. Esses campos só são gravados na criação de um produto novo, a partir do produto.txt e do descricao.html.</p></details>
     </div>
   </header>
   {{ flow.guide('Andamento do cadastro', [
@@ -34,6 +34,20 @@
         <small>Galeria: &lt;SKU&gt;_2.ext em diante, preservando a principal atual e acrescentando só imagens novas (mesmo hash é ignorado). Nomes fora do padrão não são classificados. Documentos: acrescenta ao <code>_wcda_arquivos</code> preservando os atuais.</small>
         <input type="hidden" name="escopo" id="api-registration-scope-value">
       </fieldset>
+      <fieldset class="prm-field is-wide prm-scope" id="api-registration-create">
+        <legend>Produto novo</legend>
+        <div class="prm-scope-options">
+          <label class="api-choice"><input type="checkbox" name="criar_novos" value="true" id="api-registration-create-new"><span>Criar na loja os SKUs que ainda não existem (publicados)</span></label>
+        </div>
+        <small>Na pasta de cada SKU novo: <code>produto.txt</code> e <code>descricao.html</code>, além das fotos (&lt;SKU&gt;_1 = principal, _2, _3… galeria) e documentos. SKUs que já existem na loja seguem o fluxo normal: só arquivos.</small>
+        <details class="prm-help"><summary>Modelo do produto.txt</summary><pre class="prm-note">Título: Fonte Chaveada 24V 5A
+Categoria: Fontes &gt; Fontes Chaveadas
+Descrição curta: Fonte chaveada para trilho DIN, 120 W.
+Marca: Trelin
+Atributo Tensão: 24 V
+Atributo Corrente: 5 A
+Preço: 159,90</pre><p class="prm-note">Obrigatórios: Título, Categoria (já cadastrada na loja; use &gt; para subcategoria e ; para mais de uma) e a foto &lt;SKU&gt;_1. Opcionais: Descrição curta (pode ocupar várias linhas), Marca, Atributo &lt;nome&gt; (valores separados por |), Preço e Preço promocional. A descrição completa vem do descricao.html; scripts, iframes, eventos e links javascript bloqueiam a prévia.</p></details>
+      </fieldset>
       <p class="prm-form-group-title is-wide">Origem dos arquivos</p>
       <div class="prm-field"><label for="api-registration-company">Empresa</label><select id="api-registration-company" name="empresa"><option value="choice">Choice</option><option value="sag">SAG</option><option value="portwell">Portwell</option></select></div>
       <div class="prm-field"><label for="api-registration-mode">Identificação</label><select id="api-registration-mode" name="identificacao"><option value="folder">Utilizar nome da pasta como código CIGAM/SKU</option><option value="csv">Utilizar planilha CIGAM</option></select></div>
@@ -47,7 +61,7 @@
     <details class="prm-help">
       <summary>Limites e formatos aceitos</summary>
       <p class="prm-note" id="api-registration-limit">Limite: até 1 GB por arquivo (1 GB = 1024 MB) e até 2 GB por pacote (ZIP ou pasta). Limite de 50 imagens por produto. A loja pode aceitar menos: o Dry Run mostra o limite de upload informado por ela e bloqueia o arquivo que seria recusado. Imagens continuam sujeitas ao limite de pixels.</p>
-      <p class="prm-note">{{ ui.icon('info') }}<span>Aceita o pacote validado da Digitalização (SKU.zip com manifesto), pastas por SKU e o ZIP da Geração em Lote (fontes apenas inventariadas). Imagens: principal atual preservada, a menos que Foto principal esteja marcada e o arquivo escolhido no Dry Run. Documentos: acrescentados ao <code>_wcda_arquivos</code> preservando os existentes e a ordem. Nada é criado se o SKU não existir. Gestores e desenvolvedores aprovam e confirmam o envio; o worker <code>scripts/store_registration_worker.py</code> prepara a prévia. O Playwright permanece disponível.</span></p>
+      <p class="prm-note">{{ ui.icon('info') }}<span>Aceita o pacote validado da Digitalização (SKU.zip com manifesto), pastas por SKU e o ZIP da Geração em Lote (fontes apenas inventariadas). Imagens: principal atual preservada, a menos que Foto principal esteja marcada e o arquivo escolhido no Dry Run. Documentos: acrescentados ao <code>_wcda_arquivos</code> preservando os existentes e a ordem. Um SKU que não existe na loja só é criado com a opção Produto novo marcada; desfazer move o produto criado para a lixeira. Gestores e desenvolvedores aprovam e confirmam o envio; o worker <code>scripts/store_registration_worker.py</code> prepara a prévia. O Playwright permanece disponível.</span></p>
     </details>
   </div>
 

@@ -129,12 +129,12 @@ def extract_files(raw, target, *, identification="csv", archive_name="", root=""
             if info.file_size/max(1,info.compress_size)>200:
                 raise ValueError("Arquivo excessivo ou compressão suspeita.")
             suffix=Path(name).suffix.lower()
-            if suffix not in {".png",".jpg",".jpeg",".webp",".pdf",".zip",".step",".stp",".dwg",".dxf",".rar",".7z",".svg",".gif",".json",".csv"}:
+            if suffix not in {".png",".jpg",".jpeg",".webp",".pdf",".zip",".step",".stp",".dwg",".dxf",".rar",".7z",".svg",".gif",".json",".csv",".txt",".html",".htm"}:
                 raise ValueError("Extensão não permitida.")
             if suffix==".json" and Path(name).name not in {"manifest.json","datasheet_dados.json","analysis.json","product.json"}:
                 raise ValueError("JSON não reconhecido; envie apenas dados/manifesto do produto.")
-            if suffix in {".json",".csv"} and info.file_size>5*1024**2:
-                raise ValueError("Metadados/planilha acima de 5 MiB.")
+            if suffix in {".json",".csv",".txt",".html",".htm"} and info.file_size>5*1024**2:
+                raise ValueError("Metadados/planilha/descrição acima de 5 MiB.")
             entries.append((name,info))
         bundle=batch_bundle(entries,directories,company) if identification=="folder" and not root else None
         if bundle is not None:
@@ -255,8 +255,9 @@ class Jobs:
         finally:
             db.close()
 
-    def create(self, company, org, owner, skus, archive, settings, *, identification="csv", archive_name="", root="", complements=None, scope=None):
-        """scope: what to register ({"gallery","documents","main"}). None keeps the previous plan (Geração em Lote hand-off)."""
+    def create(self, company, org, owner, skus, archive, settings, *, identification="csv", archive_name="", root="", complements=None, scope=None, create=False):
+        """scope: what to register ({"gallery","documents","main"}). None keeps the previous plan (Geração em Lote hand-off).
+        create: SKUs que não existem na loja viram PRODUTO NOVO (produto.txt + descricao.html), em vez de aguardar."""
         if company not in COMPANIES: raise ValueError("Empresa inválida.")
         scope=normalize_scope(scope) if scope is not None else None
         if identification not in {"csv","folder"}: raise ValueError("Modo de identificação inválido.")
@@ -284,7 +285,8 @@ class Jobs:
             db.execute("INSERT INTO batches(id,org,owner,company,origin,created) VALUES(?,?,?,?,?,?)",(identifier,str(org),str(owner),company,origin,time.time()))
             db.executemany("INSERT INTO jobs(batch,sku,state,plan) VALUES(?,?,'preview_queued',?)",
                 [(identifier,s,json.dumps({"input":{"identification":identification,"complement":complements.get(s,{}),
-                                                    **({"scope":scope} if scope else {})}})) for s in skus])
+                                                    **({"scope":scope} if scope else {}),
+                                                    **({"create":True} if create else {})}})) for s in skus])
         return identifier
 
     def access(self, db, identifier, org, owner):
@@ -314,12 +316,13 @@ class Jobs:
                             [{"name":i["name"],"bytes":i["bytes"],"role":i["role"],"label":"fora do escopo"} for i in plan.get("out_of_scope",[])],
                     "scope":plan.get("input",{}).get("scope"),"main_choice":plan.get("input",{}).get("main_choice"),
                     "existing_images":plan.get("existing_images"),"existing_documents":plan.get("existing_documents"),
-                    "product_id":plan.get("product_id"),"dry_run":dry,
+                    "product_id":plan.get("product_id") or (plan.get("result") or {}).get("product_id"),"dry_run":dry,
+                    "create":bool(plan.get("create")),
                     "blockers":(dry or {}).get("blockers",[]),"approval":plan.get("approval"),
                     "result":plan.get("result"),
                     "audit":[{"at":a["at"],"actor":a["actor"],"event":a["event"],"detail":json.loads(a["detail"])} for a in
                              db.execute("SELECT * FROM audit WHERE batch=? AND sku=? ORDER BY at",(identifier,row["sku"]))],
-                    "preparation_status":"prepared" if plan.get("product_id") else "pending",
+                    "preparation_status":"prepared" if plan.get("product_id") or plan.get("create") else "pending",
                     "warnings":plan.get("warnings",[]),
                     "attempts":row["attempts"] or 0,"retry_at":row["retry_at"] or None,
                     "failure":public_failure(failure_of(row["state"],row["error"],plan)),
@@ -677,7 +680,8 @@ class Jobs:
         return None
 
 
-AWAITING_PRODUCT="Aguardando cadastro por CSV: SKU não existe na loja; criação automática proibida. Retome após o cadastro."
+AWAITING_PRODUCT=("Aguardando cadastro por CSV: SKU não existe na loja. Para o PRM criar o produto, importe de novo "
+                  "com a opção “Produto novo” (produto.txt e descricao.html na pasta do SKU).")
 
 
 def public_failure(failure):
@@ -767,7 +771,7 @@ def _process(jobs, job, settings, transport, session_factory):
             documents=[{**d,**file_info(d["path"],jobs.policy.max_file_mib)} for d in files["downloads"] if d not in unsupported]
             if not images and not documents: raise ValueError("Nenhum arquivo reconhecido.")
             # The scope and the chosen main survive every new Dry Run of this item.
-            kept={k:inputs[k] for k in ("identification","scope","main_choice") if inputs.get(k) is not None}
+            kept={k:inputs[k] for k in ("identification","scope","main_choice","create") if inputs.get(k) is not None}
             scope=inputs.get("scope")
             out_of_scope,scope_ignored,options,rule=[],[],[],None
             if scope is not None:
@@ -793,8 +797,20 @@ def _process(jobs, job, settings, transport, session_factory):
             woo=WooClient(credentials_for(job["company"],settings),transport=transport,timeout=jobs.resilience.read_timeout,
                           connect_timeout=jobs.resilience.connect_timeout,retry=jobs.resilience.policy())
             product=woo.find_by_sku(job["sku"])
+            if not product and inputs.get("create"):
+                # Produto novo (opção do lote): plano de criação a partir de produto.txt/descricao.html; só leitura aqui.
+                from app.services.store_product_create import creation_plan
+                plan=creation_plan(woo,folder,job["sku"],job["company"],jobs.policy.max_file_mib)
+                plan["input"]=kept
+                plan["warnings"]+=store_limit_check(plan["dry_run"],woo.upload_limit())
+                plan["dry_run"]["write_gate"]="Revise e aprove o Dry Run; gestores e desenvolvedores podem confirmar a criação."
+                authorization.seal(job,job["sku"],plan)
+                state="blocked" if plan["dry_run"]["blockers"] else "review"
+                jobs.finish(job,state,plan,"; ".join(plan["dry_run"]["blockers"]))
+                jobs.audit(job["batch"],job["sku"],"worker","preview_create_"+state,{"dry_run_sha256":plan["dry_run"]["dry_run_sha256"]})
+                return
             if not product:
-                # Never created here: the product is registered by the CSV flow, then the item is resumed.
+                # Sem a opção "Produto novo", nada é criado: o item aguarda o cadastro (CSV ou novo lote com a opção).
                 jobs.finish(job,"awaiting_product",{"input":kept,"sources":files.get("sources",[]),
                     "warnings":files["warnings"]},AWAITING_PRODUCT)
                 jobs.audit(job["batch"],job["sku"],"worker","awaiting_product")
@@ -820,7 +836,7 @@ def _process(jobs, job, settings, transport, session_factory):
             limit_warnings=store_limit_check(dry,woo.upload_limit())
             dry["write_gate"]="Revise e aprove o Dry Run; gestores e desenvolvedores podem confirmar o envio."
             current_documents=interpret_documents(product)
-            plan={"input":kept if scope is not None else {"identification":inputs.get("identification")},
+            plan={"input":kept if scope is not None else {k:v for k,v in kept.items() if k in ("identification","create")},
                   "product_id":product["id"],"snapshot_hash":snapshot_hash(product),"protected_hash":_protected_hash(product),
                   "images":images,"downloads":documents,"sources":files.get("sources",[]),"out_of_scope":out_of_scope,
                   "existing_images":len(product.get("images",[])),
@@ -853,7 +869,8 @@ def _process(jobs, job, settings, transport, session_factory):
             if action=="publish" and plan["dry_run"].get("files_inventory_sha256"):
                 unchanged_files(jobs,job,plan)
             check=lambda: authorization.recheck(jobs,job,plan,action,session_factory)
-            publisher=StagingPublisher(job["company"],job["sku"],settings,jobs.policy,journal,transport=transport,authorization_check=check,
+            from app.services.store_product_create import ProductCreator
+            publisher=(ProductCreator if plan.get("create") else StagingPublisher)(job["company"],job["sku"],settings,jobs.policy,journal,transport=transport,authorization_check=check,
                                        baseline=lambda:jobs.preview_product(job["batch"],job["sku"],plan),resilience=jobs.resilience)
             actor=(plan.get("execution" if action=="publish" else "rollback_request") or {}).get("by","worker")
             audit=lambda event,detail=None:jobs.audit(job["batch"],job["sku"],actor,event,detail)

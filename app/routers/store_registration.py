@@ -59,6 +59,7 @@ async def upload(auth: CurrentAuth, app_settings: AppSettings, empresa: Annotate
                  identificacao: Annotated[Literal["csv","folder"],Form()]="csv",
                  pasta_raiz: Annotated[str,Form()]="",
                  escopo: Annotated[str,Form()]="",
+                 criar_novos: Annotated[bool,Form()]=False,
                  csrf_token: Annotated[str|None,Header(alias="X-CSRF-Token")]=None):
     require_manager(auth,csrf_token); settings=authorized_settings(auth)
     # What to register is explicit and validated here, never only in the browser.
@@ -82,7 +83,7 @@ async def upload(auth: CurrentAuth, app_settings: AppSettings, empresa: Annotate
         skus=list(records) if records else None
         jobs=Jobs()
         identifier=await run_in_threadpool(lambda:execute(lambda:jobs.create(empresa,auth.user.organization_id,auth.user.id,skus,archive,settings,
-            identification=identificacao,archive_name=archive_name,root=pasta_raiz,complements=records,scope=scope)))
+            identification=identificacao,archive_name=archive_name,root=pasta_raiz,complements=records,scope=scope,create=criar_novos)))
         consume(auth,app_settings,envio)
         return jobs.detail(identifier,auth.user.organization_id,auth.user.id)
     finally:
