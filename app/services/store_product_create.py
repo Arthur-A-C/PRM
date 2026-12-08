@@ -3,7 +3,7 @@
 A pasta do SKU traz, além das fotos e documentos de sempre:
 
     produto.txt     Título, Categoria, Descrição curta, Marca, Preço e "Atributo <nome>: <valor>"
-    descricao.html  descrição completa (HTML; tags/atributos perigosos bloqueiam a prévia)
+    descricao.html  descrição completa (HTML como foi escrito, animações com <script>/<style> inclusive)
 
 A prévia só LÊ a loja: confere que o SKU não existe, resolve categorias e atributos globais e monta exatamente o que
 será criado. O envio (depois de aprovação e confirmação, com as mesmas travas do envio de arquivos) sobe as fotos e
@@ -127,105 +127,66 @@ def parse_sheet(text: str):
     return fields, warnings
 
 
-# --- descricao.html: lista de permissões, reconstruída (nunca repassada crua) ----------------------
+# --- descricao.html: vai para a loja como foi escrita (animações com <script>/<style> inclusive) -------
 
-ALLOWED_TAGS = {"p", "br", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "b", "em", "i", "u", "s",
-                "span", "div", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption", "colgroup", "col",
-                "a", "img", "hr", "blockquote", "sup", "sub", "small", "figure", "figcaption", "dl", "dt", "dd", "pre",
-                "code", "section", "article", "header", "footer"}
-VOID_TAGS = {"br", "img", "hr", "col"}
-DANGEROUS_TAGS = {"script", "style", "iframe", "object", "embed", "form", "input", "button", "textarea", "select",
-                  "link", "meta", "base", "frame", "frameset", "applet", "svg", "math", "template", "noscript"}
-SKIP_CONTENT = {"head", "title"}
-ALLOWED_ATTRIBUTES = {"class", "style", "href", "src", "alt", "title", "width", "height", "colspan", "rowspan",
-                      "align", "valign", "target", "rel", "border", "cellpadding", "cellspacing", "scope"}
-BAD_STYLE = re.compile(r"url\s*\(|expression\s*\(|javascript:|@import|behavior\s*:|-moz-binding", re.I)
+# Tags que mudam a PÁGINA INTEIRA da loja (endereço base dos links, redirecionamento, molduras): recusadas.
+PAGE_TAGS = {"base", "meta", "frameset", "frame"}
+CODE_TAGS = ("script", "style")
+CODE_BLOCK = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+HEAD_KEEP = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>|<link\b[^>]*>", re.I | re.S)
 
 
-def _safe_url(value: str, *, image=False) -> bool:
-    text = re.sub(r"[\x00-\x20]", "", html.unescape(value or "")).lower()
-    if text.startswith(("#", "/")) and not text.startswith("//"):
-        return not image or text.startswith("/")
-    scheme = text.split(":", 1)[0] if ":" in text.split("/", 1)[0] else ""
-    return scheme in ({"https", "http"} if image else {"https", "http", "mailto", "tel"}) or (not scheme and not image)
+class _Scanner(HTMLParser):
+    """Só observa (não reescreve): tags que afetam a página toda e de onde a descrição carrega arquivos externos."""
 
-
-class _Sanitizer(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.out, self.stack, self.blockers, self.dropped, self.skip = [], [], [], set(), 0
+        self.blockers, self.hosts = [], set()
 
-    def handle_starttag(self, tag, attrs, closed=False):
-        if tag in SKIP_CONTENT or self.skip:
-            self.skip += tag in SKIP_CONTENT and not closed
+    def handle_starttag(self, tag, attrs):
+        if tag in PAGE_TAGS:
+            self.blockers.append(f"<{tag}> altera a página inteira da loja e não é aceito na descrição.")
             return
-        if tag in DANGEROUS_TAGS:
-            self.blockers.append(f"<{tag}> não é permitido na descrição.")
-            return
-        if tag not in ALLOWED_TAGS:
-            self.dropped.add(f"<{tag}>")
-            return
-        kept = []
         for name, value in attrs:
-            name = name.lower()
-            if name.startswith("on"):
-                self.blockers.append(f"Atributo de evento {name} não é permitido na descrição.")
-                continue
-            if name not in ALLOWED_ATTRIBUTES:
-                self.dropped.add(name)
-                continue
-            value = value or ""
-            if name in {"href", "src"} and not _safe_url(value, image=name == "src"):
-                self.blockers.append(f"Endereço não permitido em {name}: {value[:60]}")
-                continue
-            if name == "style" and BAD_STYLE.search(html.unescape(value)):
-                self.blockers.append("Estilo com url()/expression()/javascript não é permitido na descrição.")
-                continue
-            if name == "target" and value not in {"_blank", "_self"}:
-                continue
-            kept.append((name, value))
-        if tag == "a" and any(n == "target" and v == "_blank" for n, v in kept):
-            kept = [(n, v) for n, v in kept if n != "rel"] + [("rel", "noopener noreferrer")]
-        attributes = "".join(f' {n}="{html.escape(v, quote=True)}"' for n, v in kept)
-        self.out.append(f"<{tag}{attributes}>")
-        if tag not in VOID_TAGS and not closed:
-            self.stack.append(tag)
+            if name in {"src", "href"} and tag in {"script", "link", "iframe"} and value:
+                host = urlsplit(html.unescape(value).strip()).hostname
+                if host:
+                    self.hosts.add(host.lower())
 
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs, closed=True)
-        if tag in ALLOWED_TAGS and tag not in VOID_TAGS and tag not in DANGEROUS_TAGS and not self.skip:
-            self.out.append(f"</{tag}>")
+    handle_startendtag = handle_starttag
 
-    def handle_endtag(self, tag):
-        if tag in SKIP_CONTENT:
-            self.skip = max(0, self.skip - 1)
-            return
-        if self.skip or tag not in self.stack:
-            return
-        while self.stack:
-            open_tag = self.stack.pop()
-            self.out.append(f"</{open_tag}>")
-            if open_tag == tag:
-                break
 
-    def handle_data(self, data):
-        if not self.skip:
-            self.out.append(html.escape(data, quote=False))
-
-    def result(self):
-        while self.stack:
-            self.out.append(f"</{self.stack.pop()}>")
-        return "".join(self.out).strip()
+def code_counts(fragment: str) -> dict:
+    """Quantos blocos <script>/<style> completos a descrição tem (conferido de novo na releitura da loja)."""
+    found = [m[1].lower() for m in CODE_BLOCK.finditer(fragment or "")]
+    return {tag: found.count(tag) for tag in CODE_TAGS}
 
 
 def sanitize_description(raw: str):
-    """(html_seguro, bloqueios, avisos). Documento completo é aceito: só o conteúdo do <body> é usado."""
-    body = re.search(r"<body[^>]*>(.*)</body>", raw, re.I | re.S)
-    parser = _Sanitizer()
-    parser.feed(body[1] if body else raw)
-    parser.close()
-    warnings = [f"Removido da descrição (não usado na loja): {', '.join(sorted(parser.dropped))[:200]}."] if parser.dropped else []
-    return parser.result(), list(dict.fromkeys(parser.blockers))[:10], warnings
+    """(html, bloqueios, avisos). A descrição é enviada exatamente como escrita, com animações (<script>/<style>).
+    De um documento completo usa o <body> mais os <style>/<script>/<link> do <head>."""
+    body = re.search(r"<body\b[^>]*>(.*)</body\s*>", raw, re.I | re.S)
+    content = raw
+    if body:
+        head = re.search(r"<head\b[^>]*>(.*?)</head\s*>", raw, re.I | re.S)
+        kept = [m[0] for m in HEAD_KEEP.finditer(head[1] if head else "")]
+        content = "\n".join(kept + [body[1]])
+    content = content.strip()
+    blockers, warnings = [], []
+    if "\x00" in content:
+        blockers.append("descricao.html com caractere nulo; salve o arquivo de novo como texto (UTF-8).")
+    scanner = _Scanner()
+    scanner.feed(content.replace("\x00", ""))
+    scanner.close()
+    blockers += list(dict.fromkeys(scanner.blockers))[:10]
+    counts = code_counts(content)
+    if any(counts.values()):
+        warnings.append(f"Descrição com animação/código ({counts['script']} <script>, {counts['style']} <style>): vai "
+                        "para a loja exatamente como está. O produto é criado como rascunho, conferido e só então "
+                        "publicado; se a loja remover o código, ele fica em rascunho.")
+    if scanner.hosts:
+        warnings.append("A descrição carrega arquivos de: " + ", ".join(sorted(scanner.hosts))[:300] + ".")
+    return content, blockers, warnings
 
 
 def _text_html(text: str) -> str:
@@ -236,7 +197,7 @@ def _text_html(text: str) -> str:
 
 
 def plain_text(fragment: str, limit=600) -> str:
-    text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment or "")).split())
+    text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", CODE_BLOCK.sub(" ", fragment or ""))).split())
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
@@ -450,12 +411,34 @@ class ProductCreator(StagingPublisher):
         return {"user_id": me.get("id"), "capabilities": list(capabilities)}
 
     def _finish(self, key, product, expected, uploaded, audit):
+        code = expected.get("code")          # descrição com <script>/<style>: criada como rascunho e conferida antes
         if (product.get("sku") != self.sku or [i.get("id") for i in product.get("images", [])] != expected["images"]
-                or product.get("status") != STATUS
+                or product.get("status") not in ({STATUS, "draft"} if code else {STATUS})
                 or [m.get("value") for m in product.get("meta_data", []) if m.get("key") == WCDA_KEY] != expected["wcda"]):
             raise ValueError("Produto criado, mas a releitura não confere com o Dry Run; reconciliar na loja antes de repetir.")
         rollback = {"product_id": product["id"], "strategy": "trash", "media_uploaded": [m["id"] for m in uploaded.values()],
                     "media_deletion": False}
+        if code and product.get("status") == "draft":
+            if code_counts(product.get("description")) != code:
+                # A loja (filtro do WordPress) tirou o código: o produto fica em rascunho, nunca publicado quebrado.
+                self.journal.put(key, {"state": "done", "product_id": product["id"], "expected": expected,
+                                       "created_state": created_state(product), "rollback": rollback})
+                audit("code_stripped", {"product_id": product["id"], "sent": code,
+                                        "stored": code_counts(product.get("description"))})
+                raise ValueError(f"Produto {product['id']} criado como RASCUNHO: a loja removeu <script>/<style> da "
+                                 "descrição (filtro do WordPress para a API). Não foi publicado. Revise a descrição "
+                                 "pelo editor do WordPress antes de publicar, ou use Restaurar para mandá-lo à lixeira.")
+            store_write_gate.require("publish")
+            self.journal.put(key, {"state": "publishing", "product_id": product["id"], "expected": expected})
+            audit("publish_sent", {"product_id": product["id"]})
+            try:
+                self.woo.client.put(f"products/{product['id']}", json={"status": STATUS})
+            except httpx.RequestError:
+                pass
+            product = self.woo.product(product["id"])
+            if product.get("status") != STATUS or code_counts(product.get("description")) != code:
+                raise ValueError(f"Produto {product['id']} criado, mas a publicação não foi confirmada pela releitura; "
+                                 "conferir na loja antes de repetir.")
         self.journal.put(key, {"state": "done", "product_id": product["id"], "expected": expected,
                                "created_state": created_state(product), "rollback": rollback})
         audit("verified", {"product_id": product["id"], "images": len(expected["images"])})
@@ -478,7 +461,7 @@ class ProductCreator(StagingPublisher):
         existing = self.woo.find_by_sku(self.sku)
         if existing:
             # Resposta perdida de um envio anterior DESTE Dry Run: aceito só se a loja mostra exatamente o esperado.
-            if entry.get("state") in {"sending", "done"} and entry.get("expected"):
+            if entry.get("state") in {"sending", "publishing", "done"} and entry.get("expected"):
                 return self._finish(key, self.woo.product(existing["id"]), entry["expected"], {}, audit)
             raise ValueError("O SKU passou a existir na loja depois da prévia. Refaça a prévia: o PRM vai atualizar os "
                              "arquivos do produto existente em vez de criar outro. Nada enviado.")
@@ -502,6 +485,11 @@ class ProductCreator(StagingPublisher):
         if wcda:
             payload["meta_data"] = [{"key": WCDA_KEY, "value": wcda}]
         expected = {"images": order, "wcda": [wcda] if wcda else []}
+        code = code_counts(payload.get("description"))
+        if any(code.values()):
+            # Com <script>/<style>: nasce rascunho; só é publicado se a releitura mostrar o código intacto.
+            payload["status"] = "draft"
+            expected["code"] = code
         if self.authorization_check: self.authorization_check()
         if self.woo.find_by_sku(self.sku):
             raise ValueError("O SKU passou a existir na loja durante o envio; nada criado. Refaça a prévia.")

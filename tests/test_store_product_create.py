@@ -34,6 +34,12 @@ DESCRIPTION = """<html><head><title>x</title></head><body><h2 class="t">Fonte</h
 <font>texto</font></body></html>"""
 
 
+ANIMATED = """<!doctype html><html><head><title>demo</title><style>@keyframes gira{to{transform:rotate(1turn)}}
+.pw{animation:gira 2s infinite}</style><script src="https://cdn.example.net/anim.js"></script></head>
+<body><div class="pw" onclick="go()">Como funciona</div>
+<script>let a = 1, b = 2, go = true; if (a < b && go) { console.log("ok"); }</script></body></html>"""
+
+
 def jpeg(color="red"):
     stream = io.BytesIO(); Image.new("RGB", (20, 20), color).save(stream, "JPEG"); return stream.getvalue()
 
@@ -55,12 +61,12 @@ class Store:
     """WooCommerce + mídia do WordPress; criação (POST products) e lixeira (DELETE) só chegam aqui."""
     def __init__(self):
         self.product, self.library, self.titles, self.next_id = None, {}, {}, 100
-        self.created, self.deleted, self.methods = [], [], []
+        self.created, self.deleted, self.methods, self.updates = [], [], [], []
         self.categories = [{"id": 5, "name": "Fontes", "parent": 0}, {"id": 6, "name": "Fontes Chaveadas", "parent": 5}]
         self.attributes = [{"id": 3, "name": "Tensão"}]
         self.capabilities = {c: True for c in ("upload_files", "edit_products", "publish_products", "edit_published_products",
                                                "edit_others_products", "delete_products", "delete_published_products")}
-        self.lose_create = False
+        self.lose_create = self.strip_code = False
 
     def handle(self, request):
         path, method = request.url.path, request.method
@@ -90,6 +96,8 @@ class Store:
                 return httpx.Response(200, json=[deepcopy(r) for r in rows if r["sku"] == request.url.params["sku"]])
             payload = json.loads(request.content)
             self.created.append(payload)
+            if self.strip_code:   # filtro do WordPress (kses): tira as tags, o texto do código fica
+                payload = {**payload, "description": re.sub(r"</?(script|style)[^>]*>", "", payload["description"])}
             self.product = {"id": 9001, "permalink": ORIGIN + "/produto/ft-2405", **deepcopy(payload),
                             "categories": [{"id": c["id"]} for c in payload.get("categories", [])],
                             "images": [{"id": i["id"], "src": self.library[i["id"]]} for i in payload.get("images", [])],
@@ -99,6 +107,9 @@ class Store:
         if re.search(r"/products/\d+$", path):
             if method == "DELETE":
                 self.deleted.append(path); self.product["status"] = "trash"
+                return httpx.Response(200, json=deepcopy(self.product))
+            if method == "PUT":
+                self.updates.append(json.loads(request.content)); self.product.update(self.updates[-1])
                 return httpx.Response(200, json=deepcopy(self.product))
             return httpx.Response(200, json=deepcopy(self.product))
         raise AssertionError((method, path))
@@ -135,10 +146,13 @@ def test_sheet_price_and_description_rules():
     assert parse_price("R$ 1.159,90") == "1159.90" and parse_price("159,9") == "159.90" and parse_price("") == ""
     with pytest.raises(ValueError): parse_price("cento e vinte")
     clean, blockers, notes = sanitize_description(DESCRIPTION)
-    assert not blockers and "<font>" not in clean and "texto" in clean and "<title>" not in clean and "x</" not in clean
-    assert 'rel="noopener noreferrer"' in clean and '<td colspan="2">' in clean and 'style="color:red"' in clean
-    for bad in ('<script>alert(1)</script>', '<img src=x onerror="alert(1)">', '<a href="javascript:alert(1)">x</a>',
-                '<p style="background:url(https://x)">x</p>', '<iframe src="https://x"></iframe>', '<img src="data:image/png;base64,AA">'):
+    assert not blockers and not notes and "<font>texto</font>" in clean and "<title>" not in clean and clean.startswith("<h2")
+    # Animação: <style>/<script> do <head> e do <body> vão para a loja como foram escritos.
+    clean, blockers, notes = sanitize_description(ANIMATED)
+    assert not blockers and clean.startswith("<style>@keyframes") and "if (a < b && go)" in clean and "<title>" not in clean
+    assert clean.count("<script") == 2 and any("2 <script>, 1 <style>" in n for n in notes)
+    assert any("cdn.example.net" in n for n in notes)
+    for bad in ('<base href="https://x/">', '<meta http-equiv="refresh" content="0;url=https://x">'):
         assert sanitize_description(bad)[1], bad
 
 
@@ -153,7 +167,7 @@ def test_new_product_dry_run_reads_only_and_shows_what_will_be_created(jobs, set
     assert payload["sku"] == SKU and payload["status"] == "publish" and payload["regular_price"] == "1159.90"
     assert payload["categories"] == [{"id": 5}, {"id": 6}]
     assert [(a["name"], a.get("id")) for a in payload["attributes"]] == [("Marca", None), ("Tensão", 3), ("Corrente", None)]
-    assert "<font>" not in payload["description"] and payload["short_description"].startswith("<p>Fonte para trilho DIN.<br>")
+    assert "<font>texto</font>" in payload["description"] and payload["short_description"].startswith("<p>Fonte para trilho DIN.<br>")
     assert [(a["name"], a["role"]) for a in dry["images"]["actions"]] == [(f"{SKU}_1.jpg", "main_image"), (f"{SKU}_2.jpg", "gallery")]
     assert [d["label"] for d in dry["documents"]["actions"]] == ["Datasheet"]
 
@@ -228,3 +242,34 @@ def test_without_the_option_a_missing_sku_still_waits(jobs, settings):
     store = Store()
     _, item = preview(jobs, settings, store, create=False)
     assert item["state"] == "awaiting_product" and "Produto novo" in item["error"] and not store.created
+
+
+def test_animated_description_is_created_as_draft_checked_and_then_published(jobs, settings):
+    store = Store()
+    identifier, item = preview(jobs, settings, store, package(description=ANIMATED))
+    assert item["state"] == "review" and any("animação" in w for w in item["warnings"])
+    assert "Como funciona" in item["dry_run"]["product"]["description_text"]
+    assert "console" not in item["dry_run"]["product"]["description_text"]          # prévia mostra texto, não código
+    jobs.approve(identifier, "org", "owner"); jobs.confirm(identifier, "org", "owner", settings, confirmed=True)
+    drain(jobs, settings, store)
+    item = jobs.detail(identifier, "org", "owner")["items"][0]
+    assert item["state"] == "done", item["error"]
+    assert store.created[0]["status"] == "draft" and store.updates == [{"status": "publish"}]
+    assert store.product["status"] == "publish" and "if (a < b && go)" in store.product["description"]
+    jobs.request_rollback(identifier, "org", "owner", [SKU], confirmed=True)
+    drain(jobs, settings, store)
+    assert jobs.detail(identifier, "org", "owner")["items"][0]["state"] == "rolled_back"
+
+
+def test_store_that_strips_the_animation_keeps_the_product_as_draft(jobs, settings):
+    store = Store(); store.strip_code = True
+    identifier, _ = preview(jobs, settings, store, package(description=ANIMATED))
+    jobs.approve(identifier, "org", "owner"); jobs.confirm(identifier, "org", "owner", settings, confirmed=True)
+    drain(jobs, settings, store)
+    item = jobs.detail(identifier, "org", "owner")["items"][0]
+    assert item["state"] == "error" and "RASCUNHO" in item["error"]
+    assert store.product["status"] == "draft" and not store.updates                  # nunca publicado quebrado
+    assert item["can_rollback"]
+    jobs.request_rollback(identifier, "org", "owner", [SKU], confirmed=True)
+    drain(jobs, settings, store)
+    assert store.product["status"] == "trash"
