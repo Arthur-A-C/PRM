@@ -111,11 +111,11 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
             "csrf_token": request.cookies.get(settings.csrf_cookie_name, ""),
         }
         page_context.update(extra_context or {})
-        if title in {"Dashboard", "Comparador", "Catálogos", "Importações e qualidade"} and inspect(engine).has_table("cmp_runs"):
+        if title in {"Comparador", "Catálogos", "Importações e qualidade"} and inspect(engine).has_table("cmp_runs"):
             from app.services.catalog_comparison.store import dashboard_summary
             page_context["cmp_summary"] = dashboard_summary(db, auth.user.organization_id)
-        # "Catálogo e mapa competitivo": Dashboard e topo do Comparador de catálogos
-        portfolio_page = title in {"Dashboard", "Comparador de catálogos"}
+        # "Catálogo e mapa competitivo": topo do Comparador de catálogos
+        portfolio_page = title == "Comparador de catálogos"
         if portfolio_page and inspect(engine).has_table("cmp_runs"):
             from app.services.market_map import for_organization as market_map
             page_context["market_map"] = market_map(db, auth.user.organization_id)
@@ -130,7 +130,9 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
             page_context["current_analysis"] = summarize_current(refined_manifest)
         if title in {"Dashboard", "Comparador", "Importações e qualidade"}:
             page_context["current_analysis"] = summarize_current(refined_manifest)
-            page_context["operations"] = operations_overview(tenant=run_tenant(auth)) if auth.user.role in {"gestor", "desenvolvedor"} else {"status": "restricted", "items": []}
+            # O Dashboard lê a digitalização pelo navegador (overview.js); só o painel operacional completo precisa dela aqui.
+            if title != "Dashboard":
+                page_context["operations"] = operations_overview(tenant=run_tenant(auth)) if auth.user.role in {"gestor", "desenvolvedor"} else {"status": "restricted", "items": []}
             return templates.TemplateResponse(request=request, name="shell.html", context=page_context)
         if title == "Comparação atual":
             try:

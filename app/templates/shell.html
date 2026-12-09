@@ -18,7 +18,7 @@
   {% if title == "Qualidade dos Catálogos" %}
   <link rel="stylesheet" href="{{ url_for('static', path='/css/catalog-quality.css') }}?v=20261111-1">
   {% endif %}
-  {% if title in ["Dashboard", "Comparador de catálogos"] %}
+  {% if title == "Comparador de catálogos" %}
   <link rel="stylesheet" href="{{ url_for('static', path='/css/market-map.css') }}?v=20261112-4">
   {% endif %}
 {% endblock %}
@@ -78,7 +78,7 @@
     </div>
   </aside>
   <main class="content{% if title not in ['Dashboard', 'Comparador', 'Importações e qualidade', 'Cards', 'Meus alertas', 'Reuniões', 'Planner'] %} prm-ui{% endif %}" id="conteudo">
-    {% set page_subtitles = {'Dashboard': 'Resumo da operação, do portfólio e das atividades', 'Fornecedores': 'Funil de relacionamento, contatos, documentos e próximos passos', 'Catálogos': 'Ofertas das empresas monitoradas, com filtros e comparação', 'Digitalização': 'Do documento técnico ao pacote de cadastro', 'Resolução de Imagens': 'Tamanho e formato padronizados para as fotos dos produtos', 'Cadastro via API': 'Imagens e documentos enviados a produtos que já existem na loja', 'Remoção de Arquivos': 'Desvínculo de imagens e documentos com Dry Run, aprovação e restauração', 'Geração em Lote': 'Datasheets gerados a partir de pastas de produtos', 'Publicação em Lote': 'Pacotes gerados em lote enviados ao cadastro via API', 'Integrações WooCommerce': 'Conexão e situação das lojas Choice, SAG e Portwell', 'Comparador': 'Atributos e compatibilidade lado a lado', 'Comparador de catálogos': 'Portwell e Choice × Eco e Dimensional: cobertura, pares, preços e revisão', 'Radar de Produtos': 'Descoberta de produtos e oportunidades no mercado brasileiro', 'Web Scraping de Concorrentes': 'Catálogos públicos de concorrentes brasileiros → produtos para pesquisar no exterior', 'Exportações': 'CSV, Excel e ZIP dos dados que você pode consultar', 'Qualidade dos Catálogos': 'Completude, inconsistências e possíveis duplicados das ofertas cadastradas', 'Aplicações e regiões': 'Aplicações dos produtos e cobertura por região', 'Cards': 'Tarefas e decisões extraídas das reuniões', 'Reuniões': 'Transcrições, propostas e compromissos', 'Pauta Semanal': 'O que avançou no desenvolvimento do PRM na semana', 'Planner': 'Tarefas, reuniões, cards e follow-ups de fornecedores em um só lugar', 'Meus alertas': 'Prazos e pendências atribuídos a você', 'Gestão': 'Contas e níveis de acesso da organização', 'Central de Segurança': '2FA, política por cargo, sessões e eventos de segurança', 'Minha segurança': 'Autenticação em duas etapas, códigos de recuperação e sessões', 'Importações e qualidade': 'Procedência e qualidade da base', 'Comparação atual': 'Produtos lado a lado', 'Comparação direta': 'Produtos lado a lado'} %}
+    {% set page_subtitles = {'Dashboard': 'Pendências do dia, fornecedores, mercado e operação em uma tela', 'Fornecedores': 'Funil de relacionamento, contatos, documentos e próximos passos', 'Catálogos': 'Ofertas das empresas monitoradas, com filtros e comparação', 'Digitalização': 'Do documento técnico ao pacote de cadastro', 'Resolução de Imagens': 'Tamanho e formato padronizados para as fotos dos produtos', 'Cadastro via API': 'Imagens e documentos enviados a produtos que já existem na loja', 'Remoção de Arquivos': 'Desvínculo de imagens e documentos com Dry Run, aprovação e restauração', 'Geração em Lote': 'Datasheets gerados a partir de pastas de produtos', 'Publicação em Lote': 'Pacotes gerados em lote enviados ao cadastro via API', 'Integrações WooCommerce': 'Conexão e situação das lojas Choice, SAG e Portwell', 'Comparador': 'Atributos e compatibilidade lado a lado', 'Comparador de catálogos': 'Portwell e Choice × Eco e Dimensional: cobertura, pares, preços e revisão', 'Radar de Produtos': 'Descoberta de produtos e oportunidades no mercado brasileiro', 'Web Scraping de Concorrentes': 'Catálogos públicos de concorrentes brasileiros → produtos para pesquisar no exterior', 'Exportações': 'CSV, Excel e ZIP dos dados que você pode consultar', 'Qualidade dos Catálogos': 'Completude, inconsistências e possíveis duplicados das ofertas cadastradas', 'Aplicações e regiões': 'Aplicações dos produtos e cobertura por região', 'Cards': 'Tarefas e decisões extraídas das reuniões', 'Reuniões': 'Transcrições, propostas e compromissos', 'Pauta Semanal': 'O que avançou no desenvolvimento do PRM na semana', 'Planner': 'Tarefas, reuniões, cards e follow-ups de fornecedores em um só lugar', 'Meus alertas': 'Prazos e pendências atribuídos a você', 'Gestão': 'Contas e níveis de acesso da organização', 'Central de Segurança': '2FA, política por cargo, sessões e eventos de segurança', 'Minha segurança': 'Autenticação em duas etapas, códigos de recuperação e sessões', 'Importações e qualidade': 'Procedência e qualidade da base', 'Comparação atual': 'Produtos lado a lado', 'Comparação direta': 'Produtos lado a lado'} %}
     <header class="page-header workspace-header cc-header">
       <div class="page-header-main">
         <div class="page-heading">
@@ -113,10 +113,12 @@
     {% if title == 'Dashboard' %}{% include "_overview.html" %}{% endif %}
     {% if cmp_summary and title in ['Comparador', 'Catálogos', 'Importações e qualidade'] %}{% with compact = False %}{% include "_catalog_comparison_card.html" %}{% endwith %}{% endif %}
     {% if is_manager and title in ['Digitalização', 'Resolução de Imagens', 'Cadastro via API', 'Remoção de Arquivos', 'Geração em Lote', 'Publicação em Lote'] %}{% include "_digitalization_tabs.html" %}{% endif %}
-    {% if title in ['Dashboard', 'Comparador', 'Importações e qualidade'] %}
-      {% if refined_analysis or title == 'Dashboard' %}
+    {% if title == 'Dashboard' %}
+      {# Conteúdo do Dashboard: _overview.html, incluído acima. #}
+    {% elif title in ['Comparador', 'Importações e qualidade'] %}
+      {% if refined_analysis %}
         {% include "_operations_dashboard.html" %}
-      {% elif title != 'Dashboard' %}
+      {% else %}
         <section class="notice prm-notice-compact" role="status"><strong>Base atual indisponível.</strong><span>Não há snapshot oficial publicado para esta organização. Nenhuma análise anterior será usada em seu lugar.</span></section>
       {% endif %}
     {% elif title == "Catálogos" and refined_catalog %}
@@ -292,12 +294,12 @@
   {% if title == 'Qualidade dos Catálogos' %}<script src="{{ url_for('static', path='/js/catalog-quality.js') }}?v=20261111-1" defer></script>{% endif %}
   <script src="{{ url_for('static', path='/js/ui.js') }}?v=20261028-ux3e" defer></script>
   <script src="{{ url_for('static', path='/js/notifications.js') }}?v=20261028-notify1" defer></script>
-  {% if title == 'Dashboard' %}<script src="{{ url_for('static', path='/js/overview.js') }}?v=20261028-followup" defer></script>{% endif %}
-  {% if title in ['Dashboard', 'Comparador de catálogos'] %}<script src="{{ url_for('static', path='/js/market-map.js') }}?v=20261112-4" defer></script>{% endif %}
+  {% if title == 'Dashboard' %}<script src="{{ url_for('static', path='/js/overview.js') }}?v=20261209-painel" defer></script>{% endif %}
+  {% if title == 'Comparador de catálogos' %}<script src="{{ url_for('static', path='/js/market-map.js') }}?v=20261112-4" defer></script>{% endif %}
   {% if title == 'Radar de Produtos' %}<script src="{{ url_for('static', path='/js/radar-catalog-publish.js') }}?v=20261110-1" defer></script><script src="{{ url_for('static', path='/js/product-radar.js') }}?v=20261110-1" defer></script>{% endif %}
   {% if title == 'Comparador de catálogos' %}<script src="{{ url_for('static', path='/js/catalog-comparison.js') }}?v=20261112-1" defer></script>{% endif %}
   <script src="{{ url_for('static', path='/js/workspace.js') }}?v=20261026-ds1" defer></script>
-  {% if title == 'Dashboard' or (refined_analysis and title in ['Comparador', 'Importações e qualidade']) %}
+  {% if refined_analysis and title in ['Comparador', 'Importações e qualidade'] %}
   <script src="{{ url_for('static', path='/js/command-center.js') }}?v=20261027-registry" defer></script>
   {% endif %}
   {% if title == "Digitalização" %}

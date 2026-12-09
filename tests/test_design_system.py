@@ -76,10 +76,16 @@ def test_digitalization_pages_share_module_tabs_and_unique_ids(title, path):
     assert 'class="prm-tabs"' not in render(title, path, "vendedor")
 
 
-def test_overview_has_empty_states_and_keeps_snapshot_notice():
-    html = render("Visão geral", "/")
-    assert "data-overview" in html and "Nenhum catálogo importado" in html and "data-cc-heatmap" in html
-    assert html.count('data-overview-block="') == 6 and "/static/js/overview.js" in html
+def test_dashboard_is_four_explained_sections_without_the_activity_panels():
+    html = render("Dashboard", "/")
+    assert "data-overview" in html and "Nenhum catálogo importado" in html and "/static/js/overview.js" in html
+    for heading in ("Precisa de atenção hoje", "Fornecedores", "Mercado", "Operação"):
+        assert f">{heading}</h2>" in html
+    blocks = {"alerts", "followups", "suppliers", "radar", "scraping", "digitalization", "stores", "catalog"}
+    assert {b for b in blocks if f'data-overview-block="{b}"' in html} == blocks
+    # O painel operacional (mapa de calor, feed, tabela de execuções) fica no Comparador/Importações, não no Dashboard.
+    assert "data-cc-heatmap" not in html and "data-cc-feed" not in html and "command-center.js" not in html
+    assert "/static/css/dashboard.css" in html and "Esta área já possui rota própria" not in html
 
 
 def test_design_system_is_loaded_last_and_defines_the_tokens():

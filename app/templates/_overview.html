@@ -1,31 +1,108 @@
-{# Dashboard: resumo montado no navegador a partir de endpoints de leitura já existentes (overview.js).
-   Cada bloco tem estado de carregamento, estado vazio e some sem erro quando o cargo não tem acesso. #}
-<section class="prm-overview" data-overview aria-label="Resumo da operação">
-  <div class="prm-kpis" data-overview-kpis aria-live="polite">
-    {% for label in ['Atividades abertas', 'Meus alertas', 'Fornecedores', 'Digitalizações', 'Lotes na semana'] %}
-    <div class="prm-kpi" aria-busy="true"><span>{{ label }}</span><strong><span class="prm-skeleton" style="width:3ch;height:1.4rem"></span></strong><small>&nbsp;</small></div>
-    {% endfor %}
-  </div>
-  <div class="prm-overview-grid">
-    <article class="panel prm-overview-card" data-overview-block="recent">
-      <header><h2>Atividades recentes</h2><a href="/digitalizacao/remocao-arquivos">Ver lotes</a></header>
-      <div data-body><span class="prm-skeleton" style="height:4.5rem"></span></div>
+{# Dashboard: quatro blocos com título, explicação e números clicáveis. Os dados vêm de endpoints de leitura já
+   existentes (overview.js); o bloco do catálogo é montado aqui, a partir da base publicada. Nada aqui grava dados.
+   Cada bloco tem carregamento, estado vazio e some sem erro quando o cargo não tem acesso. #}
+{% import '_workspace_icons.html' as ui %}
+{% macro number(value) %}{{ '{:,}'.format(value or 0).replace(',', '.') }}{% endmacro %}
+{% macro date_br(value) %}{{ value[8:10] ~ '/' ~ value[5:7] ~ '/' ~ value[0:4] if value and value|length >= 10 else '—' }}{% endmacro %}
+{% macro loading() %}<div class="dash-loading" aria-hidden="true"><span></span><span></span><span></span></div>{% endmacro %}
+<div class="dash" data-overview>
+  <p class="dash-intro">Resumo do PRM em quatro partes: <strong>o que precisa de ação hoje</strong>, <strong>fornecedores</strong>, <strong>mercado</strong> e <strong>operação</strong>. Clique em qualquer número para abrir a tela com o detalhe.</p>
+
+  {# 1 · Hoje #}
+  <section class="dash-section" aria-labelledby="dash-h-today">
+    <header class="dash-head">
+      <span class="dash-step" aria-hidden="true">1</span>
+      <div><h2 id="dash-h-today">Precisa de atenção hoje</h2><p>Prazos vencidos e pendências do Planner, incluindo os follow-ups automáticos dos fornecedores.</p></div>
+    </header>
+    <div class="dash-kpis" data-overview-kpis aria-live="polite">
+      {% for key, label, help in [
+        ('overdue', 'Tarefas vencidas', 'Tarefas e cards com prazo já passado'),
+        ('followups', 'Follow-ups vencidos', 'Retornos a fornecedores que já deveriam ter sido feitos'),
+        ('review', 'Cards para revisar', 'Decisões extraídas de reuniões, aguardando aprovação'),
+        ('alerts', 'Alertas não lidos', 'Avisos de prazo e pendências atribuídos a você'),
+        ('meetings', 'Reuniões hoje', 'Reuniões marcadas para hoje no Planner')] %}
+      <div class="dash-kpi" data-kpi="{{ key }}" aria-busy="true"><span class="dash-kpi-label">{{ label }}</span><strong><span class="dash-skeleton"></span></strong><small data-kpi-detail>&nbsp;</small><p class="dash-kpi-help">{{ help }}</p></div>
+      {% endfor %}
+    </div>
+    <div class="dash-grid dash-grid-2">
+      <article class="dash-card" data-overview-block="alerts">
+        <header><div><h3>Meus alertas</h3><p>Os 5 mais recentes</p></div><a href="/alertas">Ver todos {{ ui.icon('arrow') }}</a></header>
+        <div data-body>{{ loading() }}</div>
+      </article>
+      <article class="dash-card" data-overview-block="followups">
+        <header><div><h3>Próximos passos com fornecedores</h3><p>Próxima ação de cada fornecedor, pela data</p></div><a href="/fornecedores">Abrir funil {{ ui.icon('arrow') }}</a></header>
+        <div data-body>{{ loading() }}</div>
+      </article>
+    </div>
+  </section>
+
+  {# 2 · Fornecedores #}
+  <section class="dash-section" aria-labelledby="dash-h-suppliers">
+    <header class="dash-head">
+      <span class="dash-step" aria-hidden="true">2</span>
+      <div><h2 id="dash-h-suppliers">Fornecedores</h2><p>Onde está cada negociação, do primeiro contato até o fornecedor ativo, e quem está parado.</p></div>
+    </header>
+    <article class="dash-card dash-card-wide" data-overview-block="suppliers">
+      <header><div><h3>Funil de fornecedores</h3><p>Fornecedores ativos por etapa (arquivados não entram)</p></div><a href="/fornecedores">Abrir funil {{ ui.icon('arrow') }}</a></header>
+      <div data-body>{{ loading() }}</div>
     </article>
-    <article class="panel prm-overview-card" data-overview-block="suppliers">
-      <header><h2>Fornecedores</h2><a href="/fornecedores">Abrir funil</a></header>
-      <div data-body><span class="prm-skeleton" style="height:4.5rem"></span></div>
-    </article>
-    <article class="panel prm-overview-card" data-overview-block="execution">
-      <header><h2>Execução no Planner</h2><a href="/planner">Abrir Planner</a></header>
-      <div data-body><span class="prm-skeleton" style="height:4.5rem"></span></div>
-    </article>
-    <article class="panel prm-overview-card" data-overview-block="alerts">
-      <header><h2>Meus alertas</h2><a href="/alertas">Ver todos</a></header>
-      <div data-body><span class="prm-skeleton" style="height:4.5rem"></span></div>
-    </article>
-    <article class="panel prm-overview-card" data-overview-block="digitalization">
-      <header><h2>Digitalização</h2><a href="/digitalizacao">Nova digitalização</a></header>
-      <div data-body><span class="prm-skeleton" style="height:4.5rem"></span></div>
-    </article>
-  </div>
-</section>
+  </section>
+
+  {# 3 · Mercado #}
+  <section class="dash-section" aria-labelledby="dash-h-market">
+    <header class="dash-head">
+      <span class="dash-step" aria-hidden="true">3</span>
+      <div><h2 id="dash-h-market">Mercado</h2><p>O que existe no mercado brasileiro e o que os concorrentes vendem, comparado com o nosso catálogo.</p></div>
+    </header>
+    <div class="dash-grid dash-grid-2">
+      <article class="dash-card" data-overview-block="radar">
+        <header><div><h3>Radar de Produtos</h3><p>Equivalentes do que já vendemos e novidades que ainda não temos</p></div><a href="/radar-produtos">Abrir Radar {{ ui.icon('arrow') }}</a></header>
+        <div data-body>{{ loading() }}</div>
+      </article>
+      <article class="dash-card" data-overview-block="scraping">
+        <header><div><h3>Web Scraping de Concorrentes</h3><p>Produtos coletados dos sites cadastrados</p></div><a href="/concorrentes">Abrir {{ ui.icon('arrow') }}</a></header>
+        <div data-body>{{ loading() }}</div>
+      </article>
+    </div>
+  </section>
+
+  {# 4 · Operação #}
+  <section class="dash-section" aria-labelledby="dash-h-ops">
+    <header class="dash-head">
+      <span class="dash-step" aria-hidden="true">4</span>
+      <div><h2 id="dash-h-ops">Operação</h2><p>Digitalização de produtos, envio de arquivos às lojas e situação da base de catálogos.</p></div>
+    </header>
+    <div class="dash-grid dash-grid-3">
+      <article class="dash-card" data-overview-block="digitalization">
+        <header><div><h3>Digitalização</h3><p>Datasheets e pacotes de cadastro</p></div><a href="/digitalizacao">Abrir {{ ui.icon('arrow') }}</a></header>
+        <div data-body>{{ loading() }}</div>
+      </article>
+      <article class="dash-card" data-overview-block="stores">
+        <header><div><h3>Envios às lojas</h3><p>Lotes de cadastro e de remoção de arquivos</p></div><a href="/digitalizacao/cadastro-api">Abrir {{ ui.icon('arrow') }}</a></header>
+        <div data-body>{{ loading() }}</div>
+      </article>
+      <article class="dash-card" data-overview-block="catalog">
+        <header><div><h3>Base de catálogos</h3><p>Nossos produtos e os da concorrência</p></div><a href="/catalogos">Abrir {{ ui.icon('arrow') }}</a></header>
+        <div data-body>
+          {% set pub = catalog_publication if catalog_publication is defined and catalog_publication else {} %}
+          {% if refined_analysis and current_analysis and current_analysis.status == 'published' %}
+          {% set own = current_analysis.sources|selectattr('kind', 'equalto', 'own')|list %}
+          {% set rivals = current_analysis.sources|selectattr('kind', 'equalto', 'competitor')|list %}
+          <dl class="dash-stats">
+            <div><dt>Produtos na base</dt><dd>{{ number(current_analysis.accepted) }}</dd></div>
+            <div><dt>Da nossa base</dt><dd>{{ number(own|sum(attribute='accepted')) }}</dd></div>
+            <div><dt>Da concorrência</dt><dd>{{ number(rivals|sum(attribute='accepted')) }}</dd></div>
+            <div><dt>Fontes</dt><dd>{{ current_analysis.sources|length }}</dd></div>
+          </dl>
+          <p class="dash-note"><span class="dash-dot is-ok" aria-hidden="true"></span>Base publicada em {{ date_br(refined_analysis.created_at) }}{% if pub.pending %} · há importações novas ainda não publicadas{% endif %}</p>
+          <p class="dash-links"><a href="/comparador/catalogos">Comparador de catálogos</a><a href="/dados/qualidade-catalogos">Qualidade dos catálogos</a></p>
+          {% elif pub.internal or pub.competitor %}
+          <div class="dash-empty"><strong>Há produtos importados, mas a base ainda não foi publicada.</strong><p>{{ number(pub.internal) }} produtos da nossa base · {{ number(pub.competitor) }} da concorrência.</p>{% if user.role in ['gestor', 'desenvolvedor'] %}<a href="/importacoes#publicacao">Revisar e publicar a base</a>{% else %}<p>Solicite a um gestor a publicação da base.</p>{% endif %}</div>
+          {% else %}
+          <div class="dash-empty"><strong>Nenhum catálogo importado</strong><p>Importe os catálogos da nossa base e da concorrência para habilitar a comparação.</p>{% if user.role in ['gestor', 'desenvolvedor'] %}<a href="/catalogos?view=legacy">Importar catálogo</a>{% endif %}</div>
+          {% endif %}
+        </div>
+      </article>
+    </div>
+  </section>
+</div>
