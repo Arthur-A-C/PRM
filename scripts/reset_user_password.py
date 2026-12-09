@@ -37,8 +37,9 @@ def main() -> None:
         user.password_hash = hash_password(password)
         db.execute(update(LoginSession).where(LoginSession.user_id == user.id, LoginSession.revoked_at.is_(None))
                    .values(revoked_at=datetime.now(timezone.utc)))
+        user_id = user.id          # lido antes do commit: depois dele a instância expira e a sessão já fechou
     logging.basicConfig(level=logging.INFO)
-    logging.getLogger("prm.audit").info("password_reset_by_admin user=%s sessions_revoked=all", user.id)
+    logging.getLogger("prm.audit").info("password_reset_by_admin user=%s sessions_revoked=all", user_id)
     print("Senha redefinida e sessões revogadas.")
 
 
