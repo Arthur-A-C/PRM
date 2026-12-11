@@ -351,15 +351,27 @@ def matches(supplier, filters):
         return False
     if filters.get("classification") and (c.get("classification") or "") != filters["classification"].upper():
         return False
+    # Fonte / evento de origem do contato (ex.: SPS, Computex 2025, Pesquisa). NO_SOURCE = sem fonte informada.
+    wanted = filters.get("source_event")
+    if wanted == NO_SOURCE and plain(c.get("source_event")):
+        return False
+    if wanted and wanted != NO_SOURCE and plain(c.get("source_event")) != plain(wanted):
+        return False
     return True
 
 
-def vocabulary(regions_in_use=(), phases_in_use=(), classifications_in_use=()):
+NO_SOURCE = "__sem_fonte__"
+
+
+def vocabulary(regions_in_use=(), phases_in_use=(), classifications_in_use=(), sources_in_use=()):
     return {"bus": BUS, "importance": {str(k): f"{k} — {v}" for k, v in IMPORTANCE.items()}, "potential": POTENTIAL,
             "potential_legend": POTENTIAL_LEGEND, "tristate": TRISTATE, "giro": GIRO, "status": STATUS, "status_legend": STATUS_LEGEND,
             "maturity": MATURITY, "classifications": sorted(set(KNOWN_CLASSIFICATIONS) | set(classifications_in_use)),
             "phases": list(dict.fromkeys([*SHEET_PHASES, *sorted(phases_in_use)])),
             "regions": sorted(set(SHEET_REGIONS) | {r for r in regions_in_use if r}, key=plain),
+            # Fontes já usadas na organização, sem repetir grafias equivalentes ("SPS" e "sps" viram uma só).
+            "sources": sorted({plain(s): s.strip() for s in sources_in_use if plain(s)}.values(), key=plain),
+            "no_source": NO_SOURCE,
             "countries": [{"code": c["code"], "name": c["name"]} for c in countries()], "action_templates": ACTION_TEMPLATES,
             "labels": LABELS}
 

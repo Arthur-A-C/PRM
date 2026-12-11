@@ -139,19 +139,20 @@ def config(db:DbSession,auth:CurrentAuth):
 
 def commercial_vocabulary(db,user):
     """Listas da ficha comercial + valores já usados na organização (região, fase, classificação) como sugestão."""
-    regions,phases,codes=set(),set(),set()
+    regions,phases,codes,sources=set(),set(),set(),set()
     for (data,) in db.execute(select(Supplier.data).where(Supplier.organization_id==user.organization_id)):
         c=(data or {}).get('commercial') or {}
         if c.get('region'):regions.add(c['region'])
         if c.get('phase'):phases.add(c['phase'])
         if c.get('classification'):codes.add(c['classification'])
-    return profile.vocabulary(regions,phases,codes)
+        if c.get('source_event'):sources.add(c['source_event'])
+    return profile.vocabulary(regions,phases,codes,sources)
 
 @router.get('')
 def listing(db:DbSession,auth:CurrentAuth,q:str='',responsible_user_id:uuid.UUID|None=None,stage:str='',score:str='',category:str='',city:str='',uf:str='',
             archive_status:Literal['active','archived','all']='active',country_code:Annotated[str,Query(max_length=2)]='',
             region:Annotated[str,Query(max_length=100)]='',bu:str='',importance:str='',relationship_status:str='',
-            classification:Annotated[str,Query(max_length=10)]=''):
+            classification:Annotated[str,Query(max_length=10)]='',source_event:Annotated[str,Query(max_length=200)]=''):
     service.active(auth.user)
     query=select(Supplier).where(Supplier.organization_id==auth.user.organization_id).order_by(Supplier.updated_at.desc())
     if auth.user.role not in MANAGERS:query=query.where(Supplier.responsible_user_id==auth.user.id)
@@ -164,7 +165,7 @@ def listing(db:DbSession,auth:CurrentAuth,q:str='',responsible_user_id:uuid.UUID
     if relationship_status and relationship_status not in profile.STATUS:raise HTTPException(422,'Status do relacionamento inválido.')
     if importance and importance not in {str(k) for k in profile.IMPORTANCE}:raise HTTPException(422,'Grau de importância inválido.')
     commercial_filters={'country_code':country_code.upper(),'region':region,'bu':bu,'importance':importance,
-                        'relationship_status':relationship_status,'classification':classification}
+                        'relationship_status':relationship_status,'classification':classification,'source_event':source_event}
     items=[s for s in db.scalars(query) if (not q or q.casefold() in (s.name+' '+s.data.get('cnpj','')).casefold())
            and (not category or category.casefold() in (s.data.get('category','')+' '+s.data.get('segment','')).casefold())
            and (not city or city.casefold() in s.data.get('city','').casefold()) and (not uf or uf.casefold()==s.data.get('uf','').casefold())

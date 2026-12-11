@@ -155,3 +155,23 @@ def test_inline_patch_persists_audit_without_overwriting_profile(setup):
     assert s.client.patch(url,headers=H,json={'responsible_user_id':str(s.people.users['ana'].id)}).status_code==403
     s.state.user=s.people.users['fora']
     assert s.client.patch(url,headers=H,json={'score':'frio'}).status_code==404
+
+
+def test_filter_by_source_event_where_the_supplier_contact_came_from(setup):
+    """Filtro "Fonte / evento": SPS, Computex 2025, Pesquisa... sem diferenciar maiúsculas/acentos; e "sem fonte"."""
+    from app.models.suppliers import Supplier
+    from app.services.supplier_profile import NO_SOURCE
+    import uuid
+    s=setup;ids={}
+    for name,fonte in [('Fornecedor SPS','SPS'),('Fornecedor Feira','Computex 2025'),('Fornecedor Sem','')]:
+        item=create(s,name=name);ids[name]=item['id']
+        with s.people.session() as db:
+            sup=db.get(Supplier,uuid.UUID(item['id']));data=dict(sup.data or {})
+            data['commercial']={**(data.get('commercial') or {}),'source_event':fonte};sup.data=data;db.commit()
+    names=lambda q:{x['name'] for x in s.client.get('/api/v1/fornecedores?'+q).json()['items']}
+    assert names('source_event=sps')=={'Fornecedor SPS'}
+    assert names('source_event=Computex%202025')=={'Fornecedor Feira'}
+    assert names('source_event='+NO_SOURCE)=={'Fornecedor Sem'}
+    assert len(names(''))==3
+    vocab=s.client.get('/api/v1/fornecedores/config').json()['commercial']
+    assert vocab['sources']==['Computex 2025','SPS'] and vocab['no_source']==NO_SOURCE
