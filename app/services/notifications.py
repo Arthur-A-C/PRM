@@ -37,6 +37,7 @@ SUPPLIER_HEADLINES = {
     "supplier_missing_registration": ("Ficha cadastral pendente", "file"),
     "supplier_document_expiring": ("Documento do fornecedor vencendo", "file"),
     "supplier_next_action": ("Próxima ação do fornecedor", "clock"),
+    "supplier_stalled_negotiation": ("Negociação parada precisa de atenção", "users"),
 }
 ACTIVITY_HEADLINES = {
     "meeting": {"assigned": "Reunião agendada", "rescheduled": "Reunião reagendada", "today": "Reunião hoje",

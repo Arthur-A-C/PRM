@@ -142,7 +142,10 @@ def finish(db, settings, user, code, state, cookie):
     """Troca o código pelos tokens (com o code_verifier) e grava a conta do funcionário. Confere state, dono e prazo."""
     if not cookie:
         raise MicrosoftError("Sessão de conexão expirada. Clique em Conectar de novo.")
-    data = decrypt(settings, "oauth", _key_id(_key(settings) or b"x" * 32), cookie)
+    key = _key(settings)
+    if not key:
+        raise MicrosoftError("Integração Microsoft sem chave de cifra (PRM_INTELLIGENCE_TOKEN_KEY).")
+    data = decrypt(settings, "oauth", _key_id(key), cookie)
     if not secrets.compare_digest(str(data.get("s")), str(state or "")) or data.get("u") != str(user.id) or data.get("e", 0) < clock.time():
         raise MicrosoftError("Conexão recusada: o pedido não confere com esta sessão. Tente de novo.")
     tokens = _token_request(settings, {"grant_type": "authorization_code", "code": code, "code_verifier": data["v"],
@@ -197,7 +200,7 @@ def status(db, settings, user):
             "scopes": (account.scopes.split() if account and account.scopes else []), "error": account.last_error if account else ""}
 
 
-def access_token(db, settings, user):
+def access_token(db, settings, user, *, force_refresh: bool = False):
     account = account_for(db, user)
     if account is None:
         raise MicrosoftError("Conta Microsoft não conectada. Use o botão Microsoft no topo do PRM Intelligence.")
@@ -205,27 +208,49 @@ def access_token(db, settings, user):
     expires = account.access_expires_at
     if expires is not None and expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
-    if expires is None or expires <= datetime.now(timezone.utc):
+    if force_refresh or expires is None or expires <= datetime.now(timezone.utc):
         if not tokens.get("refresh_token"):
+            account.last_error = "A conexão Microsoft expirou. Conecte a conta de novo."
+            db.commit()
             raise MicrosoftError("A conexão Microsoft expirou. Conecte a conta de novo.")
         try:
             fresh = _token_request(settings, {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
                                               "scope": " ".join(scopes(settings))})
         except MicrosoftError as exc:
-            account.last_error = str(exc)
+            account.last_error = str(exc)[:500]
             db.commit()
             raise MicrosoftError("A conexão Microsoft expirou ou foi revogada. Conecte a conta de novo.") from exc
         _store(settings, account, fresh)
+        account.last_error = ""
         db.commit()
         tokens = decrypt(settings, f"ms:{user.id}", account.token_key_id, account.token_ciphertext)
     return tokens["access_token"]
 
 
-def graph(ctx, method, path, *, params=None, body=None, headers=None):
-    token = access_token(ctx.db, ctx.settings, ctx.user)
+def _send_graph(token, method, path, *, params=None, body=None, headers=None):
     with _http() as client:
-        response = client.request(method, GRAPH + path, params=params, json=body,
-                                  headers={"Authorization": f"Bearer {token}", **(headers or {})})
+        return client.request(method, GRAPH + path, params=params, json=body,
+                              headers={"Authorization": f"Bearer {token}", **(headers or {})})
+
+
+def graph(ctx, method, path, *, params=None, body=None, headers=None):
+    try:
+        token = access_token(ctx.db, ctx.settings, ctx.user)
+    except MicrosoftError as exc:
+        raise ToolError(str(exc)) from exc
+    response = _send_graph(token, method, path, params=params, body=body, headers=headers)
+    if response.status_code == 401:
+        try:
+            token = access_token(ctx.db, ctx.settings, ctx.user, force_refresh=True)
+        except MicrosoftError as exc:
+            raise ToolError(str(exc)) from exc
+        response = _send_graph(token, method, path, params=params, body=body, headers=headers)
+        if response.status_code == 401:
+            account = account_for(ctx.db, ctx.user)
+            if account is not None:
+                account.last_error = "Autorização revogada ou expirada (401). Reconecte a conta Microsoft."
+                ctx.db.commit()
+            raise ToolError("A autorização da conta Microsoft foi revogada ou expirou. Clique em Conectar Microsoft no topo do PRM Intelligence.")
     if response.status_code in (200, 201):
         return response.json()
     if response.status_code in (202, 204):
@@ -287,6 +312,17 @@ def _event(e):
 GRAPH_ID = re.compile(r"^[A-Za-z0-9_=+\-]{10,400}$")
 
 
+def _odata_str(value: str) -> str:
+    """Remove caracteres de controle e escapa aspas simples para literais OData ($filter)."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", value or "").strip()
+    return cleaned.replace("'", "''")
+
+
+def _search_str(value: str) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", value or "").replace('"', "").replace("\\", "").strip()
+    return cleaned
+
+
 def _gid(value: str) -> str:
     """Id do Graph validado (base64url) e codificado para entrar no caminho da URL; nada de '/', '?', '..' ou espaços."""
     if not GRAPH_ID.fullmatch(value or ""):
@@ -306,11 +342,15 @@ class ListMailArgs(Args):
 def list_mail(ctx, args):
     params = {"$top": args.limite, "$select": "id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview,webLink"}
     if args.busca:
-        params["$search"] = '"' + args.busca.replace('"', "") + '"'
+        term = _search_str(args.busca)
+        if not term:
+            raise ToolError("Texto de busca inválido.")
+        params["$search"] = '"' + term + '"'
     else:
         filters = []
         if args.remetente:
-            filters.append(f"from/emailAddress/address eq '{args.remetente.replace(chr(39), '')}'")
+            _valid_emails([args.remetente])
+            filters.append(f"from/emailAddress/address eq '{_odata_str(args.remetente)}'")
         if args.nao_lidos:
             filters.append("isRead eq false")
         if filters:
@@ -490,18 +530,45 @@ def update_event(ctx, args):
     return _event(event)
 
 
+def cancel_event(ctx, event_id: str, comment: str = "") -> dict:
+    graph(ctx, "POST", f"/me/events/{_gid(event_id)}/cancel", body={"comment": (comment or "")[:1000]})
+    return {"cancelado": True, "id": event_id}
+
+
 class AvailabilityArgs(Args):
-    participantes: list[str] = Field(min_length=1, max_length=20, description="E-mails (inclua o seu para considerar a sua agenda).")
+    participantes: list[str] = Field(default_factory=list, max_length=20, description="E-mails dos participantes (inclua o seu para considerar a sua agenda).")
+    funcionarios_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20, description="Ids de funcionários do PRM (de listar_funcionarios) para resolver os e-mails no servidor.")
     dia: Day
     das: Time = Time(8, 0)
     ate: Time = Time(18, 0)
     duracao_minutos: int = Field(default=30, ge=15, le=480)
 
 
+def _resolve_schedule_emails(ctx, args: AvailabilityArgs) -> list[str]:
+    emails = list(args.participantes)
+    if args.funcionarios_ids:
+        from app.models import User
+        rows = list(ctx.db.scalars(select(User).where(
+            User.organization_id == ctx.user.organization_id,
+            User.active.is_(True),
+            User.id.in_(args.funcionarios_ids),
+        )))
+        for u in rows:
+            if u.email:
+                emails.append(u.email)
+        if ctx.user.email and ctx.user.email not in emails:
+            emails.append(ctx.user.email)
+    deduped = list(dict.fromkeys(e.strip() for e in emails if e and e.strip()))
+    if not deduped:
+        raise ToolError("Informe ao menos um participante (e-mail ou funcionário) para consultar a disponibilidade.")
+    _valid_emails(deduped)
+    return deduped[:20]
+
+
 def availability(ctx, args):
-    _valid_emails(args.participantes)
+    schedules = _resolve_schedule_emails(ctx, args)
     data = graph(ctx, "POST", "/me/calendar/getSchedule", body={
-        "schedules": args.participantes, "startTime": _when(args.dia, args.das), "endTime": _when(args.dia, args.ate),
+        "schedules": schedules, "startTime": _when(args.dia, args.das), "endTime": _when(args.dia, args.ate),
         "availabilityViewInterval": 15}, headers={"Prefer": 'outlook.timezone="E. South America Standard Time"'})
     slots = (datetime.combine(args.dia, args.ate) - datetime.combine(args.dia, args.das)).seconds // 900
     busy = [0] * slots
@@ -536,7 +603,9 @@ class ContactsArgs(Args):
 def list_contacts(ctx, args):
     params = {"$top": args.limite, "$select": "id,displayName,emailAddresses,companyName,jobTitle,mobilePhone,businessPhones"}
     if args.busca:
-        params["$filter"] = f"startswith(displayName,'{args.busca.replace(chr(39), '')}')"
+        term = _odata_str(args.busca)
+        if term:
+            params["$filter"] = f"startswith(displayName,'{term}')"
     data = graph(ctx, "GET", "/me/contacts", params=params)
     return {"contatos": [{"id": c.get("id"), "nome": c.get("displayName"), "empresa": c.get("companyName"), "cargo": c.get("jobTitle"),
                           "emails": [e.get("address") for e in c.get("emailAddresses") or []],

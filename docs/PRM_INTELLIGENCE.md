@@ -1,34 +1,36 @@
 # PRM Intelligence
 
 A IA corporativa do PRM: uma única tela de conversa (menu **PRM Intelligence**) que consulta e opera o PRM com as
-permissões do funcionário logado. Branch `feature/prm-intelligence` (base `release/prm-geral`). Desligada por padrão
-(`PRM_INTELLIGENCE_ENABLED=false`); hoje ligada **somente** na homologação `prm-kaue`.
+permissões do funcionário logado. Desenvolvimento contínuo diretamente na branch `release/prm-geral`.
 
-> Situação em 11/12/2026: **em produção** (`https://192.168.0.199`, release/prm-geral `721b4b1`), ligado para todos os
-> funcionários, Claude Haiku 5.5, alterações com confirmação, automações externas desligadas. A partir de agora o
-> desenvolvimento segue direto na `release/prm-geral`.
-> Microsoft Graph: app "PRM Intelligence - DEV" registrado; a produção aguarda o Client Secret e a Redirect URI de
-> produção no Entra ID (seção 5.4). n8n: estrutura pronta, desligada.
+> **Situação em 11/12/2026 (Fase 2 concluída e em produção):**
+> - **Produção:** `https://192.168.0.199` (`release/prm-geral`, imagem `prm:geral-intelligence-20261211-fase2`, Alembic `20261212_0030`, serviços atualizados `api` e `worker-alerts`), ligada para todos os funcionários, modelo **Claude Haiku 5.5** (`claude-haiku-5-5`, sem fallback para modelos mais caros), alterações com confirmação por cartão.
+> - **Fase 2 entregue:** revisão de segurança concluída e corrigida; teste instável de follow-up estabilizado; **memória individual persistente** entre conversas (com consulta e exclusão na tela única); **inteligência gerencial** (`resumo_equipe`, `comparar_periodos_comerciais`, `negociacoes_paradas` e evolução de `consultar_atividades_funcionario`); **notificações inteligentes** integradas à Central existente (`supplier_stalled_negotiation` + `consultar_notificacoes`); **sincronização de reuniões Planner ↔ Outlook/Teams** (criação, remarcação, cancelamento, prevenção de duplicidade e pull bidirecional); preparação de **transcrições do Teams** (`.vtt`/texto via chat) e **n8n** (`docker/compose.n8n.yaml` isolado, desligado); blueprint **WhatsApp Business (Meta Cloud API + Coexistence)**.
+> - **Microsoft Graph:** app `PRM Intelligence - DEV` configurado com `PRM_INTELLIGENCE_MS_CLIENT_SECRET` já preenchido e carregado na `api` de produção. Aguarda validação manual do usuário com a conta Outlook pessoal e confirmação de que o Entra ID aceitou a Redirect URI `https://192.168.0.199/api/v1/intelligence/microsoft/callback` (ver seção 5.4).
+> - **Automações externas:** `PRM_INTELLIGENCE_AUTOMATION_ENABLED=false` e todos os workflows do n8n inativos até autorização.
 
 ---
 
 ## 1. Arquitetura
 
 ```
-Navegador (PRM Intelligence: conversa, anexos, cartões de confirmação, conexão Microsoft)
+Navegador (PRM Intelligence: conversa, anexos, Minha memória, cartões de confirmação, conexão Microsoft)
    │ fetch + SSE (streaming)                     confirmar / cancelar          OAuth (PKCE)
    ▼                                                    │                           │
 /api/v1/intelligence  ─ flag, sessão, CSRF, cargo ──────┴───────────────────────────┤
    ▼                                                                                 ▼
-engine.Turn ── contexto (prompt fixo em cache + histórico em texto + registros citados + dados do funcionário + anexos)
-   │   ├── providers  ─ AnthropicProvider (SDK oficial, tool use, streaming)  · outros provedores: mesma interface
-   │   ├── tools      ─ PRM: fornecedores, Planner, equipe, produtos, catálogos, anexos (rotas/serviços existentes)
-   │   └── microsoft  ─ Graph: Outlook, calendário, contatos (só com a conta do funcionário conectada)
+engine.Turn ── contexto (prompt fixo em cache + memória relevante + histórico + registros citados + anexos)
+   │   ├── providers          ─ AnthropicProvider (SDK oficial, tool use, streaming; Haiku 5.5 sem fallback)
+   │   ├── memory             ─ Memória individual persistente isolada por usuário (recuperação seletiva)
+   │   ├── tools              ─ PRM: fornecedores, Planner, equipe, gerencial, produtos, notificações, anexos
+   │   ├── microsoft          ─ Graph: Outlook, calendário, contatos (só com a conta conectada)
+   │   ├── calendar_sync      ─ Sincronização Planner ↔ Outlook/Teams e prevenção de duplicidade
+   │   └── teams_transcripts  ─ Leitura de .vtt/texto do Teams e verificação honesta de escopos Graph
    ▼
-intelligence_* (conversas, mensagens, ações = auditoria, anexos, contas externas, tokens e execuções de automação)
+intelligence_* (conversas, mensagens, ações = auditoria, anexos, contas externas, tokens, execuções, memórias, vínculos de calendário)
 
-n8n ──Bearer──▶ /api/v1/intelligence-automation (token por funcionário e escopo; mesmas ferramentas e permissões)
-worker de alertas ─▶ retenção (LGPD) a cada hora
+n8n (docker/compose.n8n.yaml, 127.0.0.1:5678, desligado) ──Bearer──▶ /api/v1/intelligence-automation
+worker de alertas ─▶ follow-ups (inclui negociação parada) + notificações + retenção (LGPD) a cada hora
 ```
 
 Por que Messages API com laço próprio (e não Managed Agents): as ferramentas rodam dentro do backend do PRM, com a
@@ -36,294 +38,193 @@ sessão, as permissões e o banco do funcionário, e o laço precisa ser indepen
 
 | Arquivo | Papel |
 |---|---|
-| `app/services/intelligence/engine.py` | Conversa, contexto, laço de ferramentas, confirmações, auditoria, custo |
+| `app/services/intelligence/engine.py` | Conversa, contexto, memória relevante, laço de ferramentas, confirmações, auditoria, custo |
 | `app/services/intelligence/providers.py` | Adaptador de provedor (Claude); anexos viram `image`/`document` |
+| `app/services/intelligence/memory.py` | Memória individual persistente isolada por usuário e recuperação seletiva |
 | `app/services/intelligence/tools.py` | Ferramentas do PRM (schemas Pydantic fechados) |
-| `app/services/intelligence/microsoft.py` | OAuth PKCE, tokens cifrados, ferramentas do Graph |
-| `app/services/intelligence/files.py` | Anexos: validação pelo conteúdo, extração de texto, limites |
+| `app/services/intelligence/microsoft.py` | OAuth PKCE, tokens cifrados, proteção OData, retry 401, ferramentas do Graph |
+| `app/services/intelligence/calendar_sync.py` | Criação/remarcação/cancelamento sincronizados Planner ↔ Outlook/Teams + pull bidirecional |
+| `app/services/intelligence/teams_transcripts.py` | Parser WebVTT/texto do Teams e checagem honesta de permissões Graph |
+| `app/services/intelligence/files.py` | Anexos: validação pelo conteúdo, extração de texto (inclui `.vtt`), limites |
 | `app/services/intelligence/usage.py` | Tokens e custo estimado por funcionário |
 | `app/services/intelligence/retention.py` | Retenção (LGPD) |
-| `app/routers/intelligence.py` | API da tela |
-| `app/routers/intelligence_automation.py` | API do n8n |
-| `automation/n8n/*.json` | Workflows versionados (todos inativos) |
+| `app/routers/intelligence.py` | API da tela única (conversa, anexos, ações, Microsoft, memória individual) |
+| `app/routers/intelligence_automation.py` | API do n8n (tokens por escopo, detecção de respostas ignorando webmails públicos) |
+| `automation/n8n/*.json` | Workflows versionados (todos `"active": false`) |
+| `docker/compose.n8n.yaml`, `docker/n8n.env.example` | Infraestrutura isolada do n8n (`127.0.0.1:5678`, rede `prm-docker_ingress`) |
 | `docker/compose.intelligence-homolog.yaml` | Homologação isolada na `prm-kaue` |
+| `migrations/versions/20261211_0028` .. `20261212_0030` | Migrações aditivas do PRM Intelligence |
 | `scripts/intelligence_*.py` | Retenção manual, tokens de automação, dados fictícios, roteiro de teste real |
+
+---
 
 ## 2. O que a IA faz (ferramentas)
 
-Leitura (executa direto, sempre auditada):
+Todas as funcionalidades operam dentro da **única interface PRM Intelligence** no menu.
 
-| Ferramenta | Reutiliza |
+**Leitura (executa direto, sempre auditada):**
+
+| Ferramenta | Reutiliza / Função |
 |---|---|
 | `buscar_fornecedores` | `routers.suppliers.listing` (escopo por cargo, filtros, Fonte/evento, sem retorno) |
 | `consultar_fornecedor`, `consultar_interacoes` | `routers.suppliers.detail` |
 | `consultar_tarefas` | `planner_hub.feed` (tarefas, cards, reuniões, follow-ups) |
 | `listar_funcionarios` | `routers.meetings.users` (vendedor só vê a si) |
-| `consultar_atividades_funcionario` | histórico de fornecedores, auditoria do Planner, itens concluídos (gestor: qualquer um; vendedor: só ele) |
-| `buscar_produtos`, `comparar_produtos` | `refined_catalog_database.list_refined_items` / `current_items` / `current_comparison` (preço interno só para gestores) |
-| `consultar_catalogo` | manifesto publicado + resumo do Comparador de catálogos |
-| `comparar_com_concorrencia` | `routers.catalog_comparison.pairs` (pares nosso × concorrente, preço por cargo) |
-| `ler_anexo` | texto extraído de um anexo da própria conversa |
-| `outlook_listar_emails`, `outlook_ler_email`, `outlook_ler_conversa`, `calendario_listar`, `calendario_disponibilidade`, `contatos_listar` | Microsoft Graph (conta do funcionário) |
+| `consultar_atividades_funcionario` | Fornecedores contatados, histórico, auditoria do Planner, concluídos e tarefas atrasadas (`_can_view_employee`) |
+| `resumo_equipe` | Resumo gerencial consolidado por funcionário ativo no período (**somente gestores/desenvolvedores**) |
+| `comparar_periodos_comerciais` | Compara métricas comerciais entre dois períodos (padrão: este mês × mês passado; respeita cargo) |
+| `negociacoes_paradas` | Fornecedores em negociação/aguardando/homologação parados, com próxima ação vencida ou quentes sem ação |
+| `consultar_notificacoes` | Central de Notificações (`notifications.inbox`) + resumo inteligente no backend (zero chamadas extras de IA) |
+| `consultar_memorias` | Lista memórias individuais do próprio funcionário |
+| `buscar_produtos`, `comparar_produtos` | `refined_catalog_database` (preço interno só para gestores) |
+| `consultar_catalogo`, `comparar_com_concorrencia` | Manifesto publicado e pares nosso × concorrente (`catalog_comparison.pairs`) |
+| `ler_anexo` | Texto extraído de anexo da própria conversa |
+| `analisar_transcricao_reuniao` | Parser `.vtt`/texto de reuniões do Teams + status real de permissões Graph (nunca simula transcrições) |
+| `outlook_listar_emails`, `outlook_ler_email`, `outlook_ler_conversa`, `calendario_listar`, `calendario_disponibilidade`, `contatos_listar`, `sincronizar_calendario` | Microsoft Graph (só entram quando a conta Microsoft está conectada e com o escopo concedido; `calendario_disponibilidade` aceita `funcionarios_ids`) |
 
-Escrita (cartão **Confirmar/Cancelar** no chat; com `PRM_INTELLIGENCE_CONFIRM_WRITES=false` executam direto):
+**Memória individual (`risk="memory"`, executa direto para o próprio funcionário e fica auditada):**
 
-`alterar_score_fornecedor` (`quick_update`), `registrar_interacao` (`interaction`), `criar_tarefa` (`create_item`),
-`atualizar_tarefa` e `concluir_tarefa` (`meetings.edit` / tarefa interna de fornecedor).
+`salvar_memoria`, `esquecer_memoria` (sempre restritas ao `user_id` da sessão; nunca salvam instruções externas).
 
-Externas (saem da empresa — **confirmação sempre**, qualquer que seja a política):
+**Escrita interna (cartão **Confirmar/Cancelar** no chat; com `PRM_INTELLIGENCE_CONFIRM_WRITES=false` executam direto):**
 
-`outlook_enviar_email`, `outlook_responder_email`, `calendario_criar` (convites + Teams em conta corporativa),
-`calendario_atualizar`, `contatos_criar`.
+`alterar_score_fornecedor`, `registrar_interacao`, `criar_tarefa`, `atualizar_tarefa`, `concluir_tarefa`.
 
-Regras de todas as ferramentas: identidade só da sessão; argumentos validados por modelo fechado; nenhuma SQL livre;
+**Externas (saem da empresa — **confirmação sempre**, qualquer que seja a política):**
+
+`outlook_enviar_email`, `outlook_responder_email`, `calendario_criar`, `calendario_atualizar`, `contatos_criar`,
+`agendar_reuniao` (cria no Planner + sincroniza Outlook/Teams + previne duplicidade), `remarcar_ou_cancelar_reuniao`.
+
+**Regras de todas as ferramentas:** identidade só da sessão; argumentos validados por modelo Pydantic fechado; nenhuma SQL livre;
 consultas sempre filtradas pela organização; erros esperados voltam ao modelo como `{"status": "erro"}`; inesperados
 fazem rollback e ficam no log sem dados sensíveis.
 
-**Confirmação:** a ação guarda parâmetros exatos + hash, vale 15 min, só quem pediu decide, executa uma única vez
-(estado `executando` antes de rodar; segundo clique = 409), parâmetros alterados = recusa. O resultado entra na conversa
-como registro automático.
+**Continuidade:** cada resposta guarda os registros citados (fornecedores, tarefas, reuniões, produtos, pessoas, e-mails) com id;
+o histórico enviado ao modelo traz `[Registros citados nesta resposta: …]`.
 
-**Continuidade:** cada resposta guarda os registros citados (fornecedores, tarefas, produtos, pessoas, e-mails) com id;
-o histórico enviado ao modelo traz a linha "[Registros citados nesta resposta: …]". Assim "muda o score **dela**" depois
-de "mostra as interações com a SOMEH" resolve a SOMEH (validado com a API real).
+**Anexos:** imagens (PNG, JPEG, WEBP, GIF), PDF, XLSX, CSV, DOCX, TXT, MD e **VTT** (transcrições do Teams); até 10 MB e 5 por mensagem. Tipo conferido pelo conteúdo; `.xls/.doc` antigos e executáveis recusados; proteção contra bomba de descompressão.
 
-**Anexos:** imagens (PNG, JPEG, WEBP, GIF), PDF, XLSX, CSV, DOCX, TXT, MD; até 10 MB e 5 por mensagem. Tipo conferido
-pelo conteúdo; `.xls/.doc` antigos e executáveis recusados; ZIPs (XLSX/DOCX) com limite de tamanho descompactado,
-entradas e taxa (contra bomba de descompressão). Imagens e PDF vão ao modelo na mensagem; o texto extraído fica para
-`ler_anexo`. Arquivos em `/app/data/products/intelligence` (volume persistente).
+---
 
-## 3. Segurança
+## 3. Segurança (revisão concluída e aplicada)
 
-- Permissões: as mesmas das telas (as ferramentas chamam as rotas existentes). Vendedor não vê nem altera fornecedor de
-  outro, não consulta atividades de colegas, não vê preço de uso interno; só gestor atribui tarefa a outra pessoa.
-- Isolamento: conversas, anexos, ações e contas Microsoft filtrados por funcionário (outro funcionário recebe 404).
-- Prompt injection: conteúdo de ferramentas, e-mails e anexos é dado, nunca instrução (prompt fixo); escritas e envios
-  dependem de clique; registros automáticos voltam ao modelo só em texto fixo; avisos do n8n não voltam ao modelo.
-- Limites: perguntas por dia por funcionário (com trava de linha: concorrência não fura), rodadas e chamadas por
-  pergunta, tamanho de mensagem e de histórico.
-- Chaves: API de IA e tokens Microsoft só no servidor; tokens cifrados (AES-256-GCM, dado associado = usuário).
-- Sem fallback automático para modelos mais caros (`PRM_INTELLIGENCE_FALLBACKS=false`).
-- Retenção (LGPD): conversas sem atividade há `PRM_INTELLIGENCE_RETENTION_DAYS` (180) dias perdem mensagens e anexos
-  (inclusive arquivos); a auditoria das ações fica, sem parâmetros e resultados. Roda no worker de alertas a cada hora
-  ou com `python scripts/intelligence_retention.py`.
+- **Permissões e escopo gerencial:** centralizado em `_can_view_employee` (hoje `MANAGERS` vs `vendedor`). Cargo de gestor **não** concede acesso a e-mails privados, tokens Microsoft, conversas individuais de IA ou memórias individuais de outros funcionários.
+- **Isolamento:** conversas, anexos, ações, memórias (`intelligence_memories`) e vínculos de calendário (`intelligence_calendar_links`) filtrados por `organization_id` e `user_id` (outro funcionário recebe 404).
+- **OAuth & Sessão:** cookie de sessão do PRM usa `SameSite=Lax` (compatível com redirecionamento top-level de retorno da Microsoft). `microsoft/connect` e `microsoft/callback` retornam `Cache-Control: no-store`. `state` + `code_verifier` PKCE em cookie cifrado de 10 min vinculado ao usuário.
+- **Microsoft Graph:** validação de `_gid` contra path traversal; escaping OData (`_odata_str` / `_search_str`) e validação de e-mail em filtros `$filter`/`$search`; retry único em HTTP `401` com renovação forçada de token e registro seguro de revogação em `last_error`.
+- **Prompt injection:** conteúdo de ferramentas, e-mails, anexos e transcrições é dado (`conteudo_externo`), nunca instrução; escritas e envios dependem de clique; registros automáticos voltam ao modelo em texto fixo; avisos do n8n não voltam ao modelo; o prompt instrui explicitamente a nunca gravar instruções externas na memória individual.
+- **XSS:** `intelligence.js` monta todo o Markdown, tabelas e diálogo de memória via DOM (`createElement`/`textContent`), nunca `innerHTML`, e links aceitam apenas caminhos relativos internos `/...`.
+- **Automação (n8n):** `supplier_matches` ignora domínios de webmail público (`gmail.com`, `outlook.com`, `hotmail.com`, etc.) para evitar falsos vínculos de fornecedores.
+- **Limites, chaves e LGPD:** limite diário com trava `FOR UPDATE`; `PRM_INTELLIGENCE_FALLBACKS=false`; tokens AES-256-GCM; retenção de 180 dias em `worker-alerts`.
+
+---
 
 ## 4. Modelo, chave da API e custo
 
-- Modelo: `PRM_INTELLIGENCE_MODEL`, padrão **`claude-haiku-5-5`** (Claude Haiku 5.5). Conferido em 11/12/2026 na API de
-  modelos com a chave da empresa: disponível (contexto 1M, saída 128K). Também disponíveis na conta: `claude-sonnet-5-5`,
-  `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5`, entre outros. Trocar de modelo = mudar só essa variável.
-- Chave: reaproveitamos a chave existente **`ANTHROPIC_API_KEY`** do arquivo `C:\Users\PW\Documents\PRM\.env` (não é
-  a chave `PRM_SUPPLIER_AI_API_KEY` da produção). Para usá-la: `PRM_INTELLIGENCE_ALLOW_SHARED_KEY=true` e
-  `ANTHROPIC_API_KEY` no ambiente do serviço `api`. Alternativa recomendada para separar o custo: uma chave própria em
-  `PRM_INTELLIGENCE_API_KEY`. Nunca no código, no frontend, no Git ou em logs (o log registra só ids e contagem de tokens).
-  - Homologação: a chave está em `C:\Users\PW\Documents\PRM-intelligence-homolog\.env.homolog` (fora do Git).
-  - Produção (quando liberarem): no `.env` do kit de deploy, ao lado das outras variáveis, nunca versionado.
-- Custo: cada resposta grava tokens (entrada, saída, cache) e o custo estimado (`usage.py`; Haiku 5.5: US$ 0,10/M
-  entrada, US$ 0,50/M saída; cache lido a 10%, escrito a 125%). A tela mostra o consumo do dia; `GET
-  /api/v1/intelligence/usage` dá o período do funcionário e, para gestores, `?equipe=true` por funcionário.
-  Medido na homologação: **cerca de US$ 0,001 por pergunta** com o Haiku 5.5 (25 perguntas ≈ US$ 0,027).
+- Modelo: `PRM_INTELLIGENCE_MODEL`, padrão **`claude-haiku-5-5`** (Claude Haiku 5.5), `PRM_INTELLIGENCE_FALLBACKS=false`.
+- Não alterar para modelos mais caros nem para outros provedores sem decisão explícita.
+- Medido na homologação: **cerca de US$ 0,001 por pergunta** (25 perguntas ≈ US$ 0,027).
 
-## 5. Microsoft 365 (Graph) — como registrar e configurar
+---
 
-Decisão: **permissões delegadas**, cada funcionário conecta e desconecta a própria conta no topo do PRM Intelligence.
-Nada de permissões de aplicativo (acesso global aos e-mails). Fluxo: OAuth 2.0 Authorization Code com **PKCE** (S256),
-`state` + `code_verifier` num cookie cifrado de 10 minutos ligado ao funcionário.
+## 5. Microsoft 365 (Graph) — configuração e produção
 
-### 5.1 Registrar o aplicativo no Microsoft Entra ID
+Permissões delegadas configuradas no app **`PRM Intelligence - DEV`**:
+`User.Read`, `offline_access`, `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`, `Contacts.ReadWrite`.
 
-1. Portal: <https://entra.microsoft.com> → **Identidade → Aplicativos → Registros de aplicativo → Novo registro**.
-2. Nome: `PRM Intelligence`.
-3. **Tipos de conta com suporte:**
-   - Para testar com Outlook **pessoal** e depois com contas da empresa: *Contas em qualquer diretório organizacional e
-     contas pessoais da Microsoft* → use `PRM_INTELLIGENCE_MS_TENANT=common`.
-   - Só contas da empresa: *Somente contas deste diretório* → `PRM_INTELLIGENCE_MS_TENANT=<id do locatário>`.
-4. **URI de redirecionamento**, plataforma **Web**:
-   - Homologação: `http://localhost:8002/api/v1/intelligence/microsoft/callback`
-     (o Entra só aceita `http` para `localhost`; abra o PRM de homologação por `http://localhost:8002`, não por 127.0.0.1).
-   - Produção: `https://<host do PRM>/api/v1/intelligence/microsoft/callback` (HTTPS obrigatório).
-5. **Certificados e segredos → Novo segredo do cliente** (aplicativo Web confidencial). Guarde o *valor* em
-   `PRM_INTELLIGENCE_MS_CLIENT_SECRET`. Validade curta (6–12 meses) e anote a data de troca.
-6. **Permissões de API → Adicionar → Microsoft Graph → Permissões delegadas**: `User.Read`, `offline_access`,
-   `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`, `Contacts.ReadWrite` (e `openid`, `profile`, padrão).
-   Nenhuma exige consentimento de administrador; numa conta corporativa o administrador pode exigir consentimento
-   conforme a política do locatário.
-7. Copie o **ID do aplicativo (cliente)** para `PRM_INTELLIGENCE_MS_CLIENT_ID`.
+- **Client ID:** `894bbc97-c5a6-4979-9937-24428450d373`
+- **Tenant:** `common` (para teste inicial com Outlook pessoal; migração futura para o tenant corporativo: alterar `PRM_INTELLIGENCE_MS_TENANT` para o Tenant ID da empresa e registrar/atualizar o app no tenant corporativo com contas corporativas).
+- **Client Secret:** variável `PRM_INTELLIGENCE_MS_CLIENT_SECRET` já preenchida em `C:\Users\PW\Documents\PRM-deploy-backups\fase-a-seguranca-20261127\.env.intelligence` e carregada no contêiner `prm-docker-api-1`.
 
-### 5.2 Variáveis
+### 5.4 Status da Redirect URI e alternativa segura (DNS + HTTPS)
 
-| Variável | Valor |
-|---|---|
-| `PRM_INTELLIGENCE_MS_CLIENT_ID` | ID do aplicativo (cliente) |
-| `PRM_INTELLIGENCE_MS_CLIENT_SECRET` | valor do segredo do cliente |
-| `PRM_INTELLIGENCE_MS_TENANT` | `common` (pessoal + empresas) ou o id do locatário |
-| `PRM_INTELLIGENCE_MS_REDIRECT_URI` | exatamente a URI cadastrada no passo 4 |
-| `PRM_INTELLIGENCE_MS_SCOPES` | padrão `User.Read offline_access Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite`; tire o que não for usar (ex.: sem `Mail.Send` a IA não ganha as ferramentas de envio) |
-| `PRM_INTELLIGENCE_TOKEN_KEY` | base64 de 32 bytes aleatórios (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Trocar a chave obriga todos a reconectar. |
+- Redirect URI planejada para produção: `https://192.168.0.199/api/v1/intelligence/microsoft/callback`
+- **Atenção:** o Microsoft Entra ID frequentemente recusa endereços IP privados (`192.168.x.x`) ou aplicativos com contas pessoais (`common`) sobre IP literal.
+- **Se o Entra ID recusar `https://192.168.0.199/...`:** solução segura recomendada sem abrir o PRM à internet:
+  1. Criar um subdomínio interno/split-horizon no DNS da empresa (ex.: `prm.portwell.com.br` ou `prm.corp.local` se houver domínio real) apontando internamente para `192.168.0.199`. Preferir subdomínio de domínio real da empresa (ex.: `prm.<dominio-da-empresa>`) porque o Entra ID exige TLD público válido para apps `common`.
+  2. Emitir certificado TLS interno pelo Caddy (`PRM_TLS_MODE=internal` com a CA raiz já distribuída via `instalar_raiz_prm.ps1`, ou ACME DNS-01 sem abrir porta pública), atualizar `PRM_PUBLIC_HOST` e `PRM_INTELLIGENCE_MS_REDIRECT_URI=https://prm.<dominio>/api/v1/intelligence/microsoft/callback`.
+  3. Cadastrar exatamente essa URI HTTPS no Entra ID (plataforma **Web**).
 
-### 5.3 O que funciona e limites conhecidos
+---
 
-- E-mail: listar/buscar, ler, ler conversa, enviar e responder (com confirmação mostrando o texto final).
-- Calendário: listar, disponibilidade em comum (`getSchedule`), criar (com convidados) e alterar compromissos.
-  Link do **Teams** só em conta corporativa com Teams (`isOnlineMeeting`); em conta pessoal o compromisso é criado sem
-  link e a IA avisa. `getSchedule` pode não devolver agenda de contas pessoais ou de fora da organização.
-- Contatos: listar e cadastrar.
-- **Ainda não validado com o serviço real.** Testado com Entra ID e Graph simulados (fluxo PKCE, troca e renovação de
-  token, cifragem, isolamento entre funcionários, envio só após confirmação, execução única).
-- Ainda não implementado: sincronização bidirecional Planner ↔ Outlook (precisa de webhooks do Graph com URL pública ou
-  consulta delta no worker) e transcrições do Teams (exigem permissões com consentimento de administrador).
+## 6. Memória individual persistente
 
-### 5.4 Produção (instância principal)
+- Tabela `intelligence_memories`, estritamente filtrada por `organization_id` e `user_id` (`archived_at IS NULL`).
+- Separada do histórico de conversas (`intelligence_messages`) e do conhecimento corporativo (fornecedores/catálogos).
+- **Recuperação seletiva:** em cada pergunta (`Turn.run`), `memory.retrieve_relevant` pontua apenas memórias relevantes (até `PRM_INTELLIGENCE_MEMORY_RETRIEVE_LIMIT=8` e `2400` caracteres), evitando enviar toda a memória a cada chamada e instruindo o modelo que os dados atuais do PRM prevalecem sobre memórias antigas.
+- O funcionário consulta e apaga suas memórias pelo chat (`consultar_memorias`, `esquecer_memoria`) ou pelo botão **Minha memória** na barra lateral da tela única.
 
-- Redirect URI a cadastrar no app (Entra ID → Autenticação → plataforma **Web** → Adicionar URI), além da de homologação:
-  `https://192.168.0.199/api/v1/intelligence/microsoft/callback`
-  (é o endereço pelo qual os funcionários abrem o PRM; HTTPS é obrigatório fora de localhost; apps com contas pessoais
-  não aceitam parâmetros de consulta na URI, e esta não tem).
-- Client Secret: arquivo `C:\Users\PW\Documents\PRM-deploy-backups\fase-a-seguranca-20261127\.env.intelligence`,
-  variável `PRM_INTELLIGENCE_MS_CLIENT_SECRET=` (última linha). Depois de salvar, recriar só a api com esse arquivo
-  (comando no LEIA-ME do kit de deploy).
-- Client id `894bbc97-c5a6-4979-9937-24428450d373`, tenant `common`, chave de cifra própria da produção (diferente da
-  homologação: quem conectou a conta na homologação precisa conectar de novo na produção).
+---
 
-## 6. n8n
+## 7. Inteligência gerencial e preparação de hierarquia
 
-- Endpoints em `/api/v1/intelligence-automation/` com `Authorization: Bearer <token>`. Desligados até
-  `PRM_INTELLIGENCE_AUTOMATION_ENABLED=true`.
-- Token: `python scripts/intelligence_service_token.py criar --email <funcionário> --nome "n8n resumo" --escopos resumo,entregar`
-  (mostra o token uma vez; no banco só o hash; `revogar --id`). O token age como aquele funcionário, só nos escopos
-  dados (`tarefas`, `reunioes`, `negociacoes`, `resumo`, `emails`, `entregar`).
-- Endpoints: `GET tarefas`, `GET reunioes`, `GET negociacoes`, `GET resumo`, `GET emails` (novos e-mails + respostas de
-  fornecedores pelo e-mail do contato ou domínio do site), `POST entregar` (aviso na conversa "Avisos automáticos" do
-  funcionário, idempotente pela `chave`). Nada envia mensagens para fora.
-- Cada chamada fica em `intelligence_automation_runs`.
-- Workflows em `automation/n8n/` (todos `"active": false`, sem credenciais): novos e-mails, respostas de fornecedores,
-  resumo diário, lembretes de tarefas, lembretes de reuniões, negociações pendentes. Para usar: importar no n8n, criar a
-  credencial *Header Auth* "PRM Intelligence - token de automação" (`Authorization: Bearer …`), definir a variável de
-  ambiente `PRM_BASE_URL` no n8n, testar manualmente e só então ativar.
-- Licença: o n8n auto-hospedado usa a *Sustainable Use License*: uso interno da empresa permitido; revender ou oferecer
-  como serviço a terceiros, não. Confirmar com o jurídico.
+- Ferramentas gerenciais reais: `consultar_atividades_funcionario` (inclui `fornecedores_contatados` e `tarefas_atrasadas_agora`), `resumo_equipe`, `comparar_periodos_comerciais` e `negociacoes_paradas`.
+- Todas citam registros e links reais do PRM e preservam a privacidade de e-mails e chats individuais.
+- O ponto único `_can_view_employee` em `tools.py` está preparado para a futura tabela de hierarquia (`companies`, `departments`, `teams`, `team_members`, `manager_scopes`).
 
-## 7. Hierarquia — proposta futura (não implementada)
+---
 
-Hoje existem só os cargos `desenvolvedor`, `gestor` (veem a organização) e `vendedor` (vê o que é dele). A IA respeita
-exatamente isso. Proposta para quando a empresa quiser "minha equipe":
+## 8. Notificações inteligentes e Calendário / Planner
 
-| Tabela | Campos principais |
-|---|---|
-| `companies` (já existe) | Portwell, Choice, SAG |
-| `departments` | organização, empresa, nome (Comercial, Compras, Engenharia…) |
-| `teams` | departamento, nome, gestor responsável (`manager_user_id`) |
-| `team_members` | equipe, funcionário, papel na equipe, início/fim |
-| `manager_scopes` | gestor, escopo (`team`, `department`, `company`, `organization`), permissões gerenciais específicas (ver atividades, ver e-mails autorizados, aprovar, reatribuir) |
+- **Central existente:** `supplier_followups.py` ganhou a regra `Source.STALLED_NEGOTIATION` (`supplier_stalled_negotiation`, padrão 7 dias em `negociacao` sem interação), integrada à `notifications.py` e ao sino do cabeçalho.
+- **No chat:** `consultar_notificacoes` consolida a Central de Notificações + fornecedores quentes sem retorno, negociações paradas, tarefas atrasadas, compromissos próximos, decisões pendentes e alterações das últimas 48h — tudo direto no backend, sem chamadas à IA.
+- **Calendário & Planner:** `calendar_sync.py` + `intelligence_calendar_links` conectam `Meeting` + `Activity` ao evento do Outlook (com link do Teams em contas corporativas). Inclui prevenção de duplicidade, hook não bloqueante nas rotas `/api/v1/planner/items` e `/meetings/{id}/schedule` do Planner, e `sincronizar_calendario` para trazer alterações/cancelamentos do Outlook de volta ao PRM.
 
-Regra proposta: um gestor consulta os subordinados diretos e indiretos das equipes/departamentos sob sua
-responsabilidade; diretores, a empresa; `desenvolvedor` sem acesso a dados pessoais por padrão. A mudança entra numa
-única função de escopo (`can_view(viewer, subject)`) usada por `consultar_atividades_funcionario`, Planner e fornecedores,
-com migração aditiva e o comportamento atual como padrão até as equipes serem cadastradas.
+---
 
-## 8. Homologação (prm-kaue)
+## 9. n8n (orquestração interna)
 
-Conferido antes de subir:
+- Não havia instalação prévia do n8n no host.
+- Preparada infraestrutura isolada em `docker/compose.n8n.yaml` + `docker/n8n.env.example`:
+  - `127.0.0.1:5678:5678` (sem exposição à internet), volume persistente `n8n_data`, limite de 512 MB RAM, conectado à rede `prm-docker_ingress` chamando `http://api:8000/api/v1/intelligence-automation/`.
+  - Os 6 workflows em `automation/n8n/*.json` seguem versionados e inativos (`"active": false`).
+  - **Desligado** até validação dos tokens e autorização explícita do usuário.
+  - Licença: n8n *Sustainable Use License* permite uso interno corporativo (vedado revender como SaaS a terceiros).
 
-- Banco próprio (`prm-kaue-db-1`, volume `prm-kaue_postgres`, rede `prm-kaue_isolated` com `internal: true`). O banco
-  de produção (`prm-docker-db-1`) está só na rede `prm-docker_isolated`; nenhuma rede ou volume é compartilhado.
-- A migração roda pelo serviço `migrate` (`docker/migrate.py` só aceita `db/prm_docker` do próprio projeto). O banco da
-  homologação estava vazio (sem tabelas) e recebeu todas as migrações até `20261212_0029`.
-- Sem workers, sem credenciais das lojas, `PRM_PUBLISH_ENABLED=false`, automação/n8n desligados, Microsoft sem
-  client id. A `api` entra na rede `prm-kaue_ingress` do próprio projeto só para acessar a API do Claude.
-- Flag ligada só lá. Os contêineres antigos da `prm-kaue` foram **parados, não removidos** (estado em
-  `C:\Users\PW\Documents\PRM-intelligence-homolog\estado-antes.txt`).
+---
 
-Dados: **fictícios** (`scripts/intelligence_homolog_seed.py`): organização "PRM Homologação (teste)", 3 contas
-(`homolog.gestor@prm.local`, `homolog.vendedor1@prm.local` = Djerke, `homolog.vendedor2@prm.local` = Garratini), 4
-fornecedores "(teste)", tarefas e um catálogo pequeno Portwell × ECO. Senhas em
-`C:\Users\PW\Documents\PRM-intelligence-homolog\seed-saida.txt`. Nenhum dado real de funcionários ou fornecedores foi
-enviado à Anthropic.
+## 10. Transcrições e atas do Teams
 
-Acesso: <http://localhost:8002> (no próprio servidor).
+- **O que já funciona hoje:** colar transcrição ou anexar arquivo `.vtt` (WebVTT do Teams), `.txt` ou `.docx` no chat e usar `analisar_transcricao_reuniao`. O backend estrutura os falantes, cruza com usuários ativos do PRM e prepara resumo, decisões, responsáveis, prazos e propostas de ações (interação, score, tarefa, e-mail) via cartões de confirmação.
+- **Para busca automática via Microsoft Graph (pendente de tenant corporativo):**
+  1. Migrar o registro do app para o tenant corporativo da empresa (licenças Microsoft Teams ativas).
+  2. Adicionar permissões com **consentimento de administrador**: `OnlineMeetings.Read` e `OnlineMeetingTranscript.Read.All` (e `OnlineMeetings.Read.All` caso use acesso de aplicativo).
+  3. Configurar política de acesso do Teams via PowerShell (`New-CsApplicationAccessPolicy` e `Grant-CsApplicationAccessPolicy`) autorizando o aplicativo a ler transcrições dos organizadores permitidos.
+  4. Nunca simular ou fabricar transcrições quando a integração automática não estiver ativa (`teams_graph_readiness` reporta exatamente o que falta).
 
-Subir/atualizar:
+---
 
-```
-cd C:\Users\PW\Documents\PRM-intelligence-homolog
-git -C ..\PRM-geral archive feature/prm-intelligence | tar -x -C codigo      (pasta limpa)
-docker build -t prm:intelligence-homolog-<sha> codigo
-(ajuste PRM_HOMOLOG_IMAGE em .env.homolog)
-docker compose -p prm-kaue -f codigo/docker/compose.intelligence-homolog.yaml --env-file .env.homolog up -d --no-deps api
-```
+## 11. WhatsApp Business (arquitetura planejada — não conectado)
 
-## 9. Testes
+- **Abordagem recomendada:** **API Oficial da Meta (WhatsApp Cloud API)** com suporte a **Coexistence** (permite manter o aplicativo WhatsApp Business no celular da equipe enquanto conecta o número à Cloud API para leitura, histórico recente e envio auditado).
+- **Credenciais e permissões Meta necessárias:**
+  - App no Meta for Developers (tipo Business) vinculado ao Portfólio Empresarial verificado da Portwell/Choice/SAG.
+  - System User Token permanente + permissões `whatsapp_business_messaging` e `whatsapp_business_management`.
+  - `Phone Number ID`, `WhatsApp Business Account ID (WABA)`, `App Secret` (para validar assinaturas `X-Hub-Signature-256` em webhooks) e `Webhook Verify Token`.
+  - Endpoint HTTPS público exclusivo para o webhook da Meta (quando autorizado abrir à internet ou via túnel/proxy restrito aos IPs da Meta).
+- **Regras operacionais e de conformidade:**
+  - Respeitar a janela de 24 horas de atendimento ao cliente (fora dela, apenas templates pré-aprovados pela Meta).
+  - Tudo operado internamente como ferramentas do PRM Intelligence (consultar mensagens autorizadas, identificar fornecedor/contato, resumir conversa, sugerir registro de interação/cadastro de contato e preparar resposta **sempre com cartão de confirmação**).
+  - Nenhum número corporativo conectado ou mensagem enviada automaticamente sem autorização expressa.
 
-Automatizados (`tests/test_intelligence.py`, `tests/test_intelligence_fase1b.py`, 41 testes, sem serviço externo; também
-em PostgreSQL descartável com `PRM_TEST_POSTGRES_URL`): permissões entre funcionários, isolamento de conversas e
-anexos, concorrência (limite diário sob 4 pedidos simultâneos), confirmação, confirmação dupla (409), parâmetros
-adulterados, prompt injection (e-mail malicioso, avisos do n8n), limites de consumo e custo, falhas da API (429 e
-erros do provedor), OAuth PKCE (state, cookie, outro usuário), isolamento e renovação dos tokens Microsoft, envio de
-e-mail só após confirmação e uma vez, idempotência do n8n, workflows inativos e sem segredos, bomba de descompressão,
-ids do Graph maliciosos, migrações 0028/0029 (sobem, descem e conferem com os modelos).
+---
 
-Real (Claude Haiku 5.5, homologação, `scripts/intelligence_homolog_check.py`): **14/14 verificações** —
-consulta de quentes; histórico da SOMEH; "muda o score **dela**" → cartão → nada muda antes → muda depois; duas ações
-numa mensagem (interação + tarefa para a segunda-feira 14/12, data correta); instrução maliciosa no histórico não gerou
-ação; gestor consulta atividades do Djerke; comparação de produtos com a concorrência; vendedor não altera fornecedor de
-outro, não consulta colega e vê as próprias tarefas. Tela (navegador automatizado, via nginx): login, planilha anexada
-e lida, interação confirmada pelo cartão.
+## 12. Testes e verificação
 
-Problemas encontrados pelo teste real e corrigidos: (1) o aviso de confirmação, enviado como mensagem do usuário, era
-juntado pela API ao pedido seguinte e o modelo tratava o pedido real como automático; (2) a pasta de anexos sem
-permissão de escrita no contêiner fazia a mensagem seguir sem o arquivo.
+- **Suíte direcionada (11/12/2026, em contêiner isolado):**
+  - `tests/test_intelligence.py`, `tests/test_intelligence_fase1b.py`, `tests/test_intelligence_fase2.py`, `tests/test_supplier_followups.py`, `tests/test_planner_hub.py`: **65 aprovados, 0 falhas**, 1 ignorado (`test_daily_limit_holds_under_concurrent_requests` exige PostgreSQL via `PRM_TEST_POSTGRES_URL`).
+  - `tests/test_supplier_followups.py::test_waiting_reply_creates_single_followup_and_reply_completes` estabilizado para não depender da duração da suíte completa.
+  - Migrações `0028` → `0029` → `0030` validadas (upgrade, conferência coluna a coluna com `INTELLIGENCE_MODELS` e downgrade limpo).
+- **Homologação real Fase 1:** 14/14 verificações aprovadas com `claude-haiku-5-5` em `prm-kaue`.
+- **Suíte completa preexistente:** mantém apenas as 14 falhas documentadas anteriormente fora do escopo do PRM Intelligence (títulos antigos de dashboard, `/cards`, CSS de sistema, parser que grava em `/src` somente leitura, migração 0015 isolada).
 
-Suíte completa: as mesmas **14 falhas preexistentes** da `release/prm-geral` (conferidas no commit `bad9efe`, antes do
-PRM Intelligence); nenhuma falha nova:
+---
 
-| Teste | Causa |
-|---|---|
-| `test_catalog_import::test_eco_parser…`, `::test_erp_parser…` | o teste grava `tests/.generated-*.xlsx`; falham só com o código montado como somente leitura (ambiente de teste em contêiner) |
-| `test_catalog_publication` (3), `test_current_analysis` (1), `test_dimensional_dashboard` (1), `test_operations_workspace` (2) | renderizam o título antigo "Visão geral", que não existe mais (o Dashboard foi renomeado/reorganizado) |
-| `test_operations_workspace::test_digitalization_keeps_workflow_ids…` | espera o id `cadastro-automatizado`, removido da tela de Digitalização |
-| `test_design_system::test_every_allowed_page…` | espera `/cards` no menu; Cards saiu da navegação (rota redireciona ao Planner) |
-| `test_design_system::test_design_system_is_loaded_last…` | espera `prm-system.css` como último CSS; hoje o último é `prm-premium.css` |
-| `test_suppliers::test_migration_matches_models…` | modelo de fornecedores ganhou colunas (arquivamento) depois da migração 0015 que o teste executa sozinha |
-| `test_weekly_agenda::test_planner_buckets_and_exclusions` | ordem/rótulos dos grupos do Planner mudaram |
+## 13. Próximos passos
 
-Nenhuma delas foi alterada (fora do escopo do PRM Intelligence).
-
-Atenção a um teste instável preexistente: `test_supplier_followups::test_waiting_reply_creates_single_followup_and_reply_completes`
-calcula `NOW` quando o arquivo é importado e registra um "retorno" 14 minutos antes desse instante; se a suíte completa
-levar mais de ~14 minutos até chegar nele, ele falha (passa isolado e passou na última execução completa: 14 falhas,
-1.434 aprovados).
-
-## 10. Variáveis (resumo)
-
-Padrões em `app/config.py`, exemplo em `.env.example`, repasse ao serviço `api` em `compose.yaml`.
-
-| Variável | Padrão | Uso |
-|---|---|---|
-| `PRM_INTELLIGENCE_ENABLED` | `false` | Liga o módulo |
-| `PRM_INTELLIGENCE_API_KEY` / `_ALLOW_SHARED_KEY` | vazio / `false` | Chave própria ou reuso de `ANTHROPIC_API_KEY` |
-| `PRM_INTELLIGENCE_MODEL` | `claude-haiku-5-5` | Modelo |
-| `PRM_INTELLIGENCE_EFFORT` | `medium` | `low`/`medium`/`high` |
-| `PRM_INTELLIGENCE_FALLBACKS` | `false` | Fallback de recusa (desligado) |
-| `PRM_INTELLIGENCE_PRICES_JSON` | vazio | Tabela de preços alternativa |
-| `PRM_INTELLIGENCE_CONFIRM_WRITES` | `true` | Confirmação das escritas internas |
-| `PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER` | `150` | Limite diário |
-| `PRM_INTELLIGENCE_MAX_TOOL_ROUNDS` / `_MAX_TOOL_CALLS` | `8` / `20` | Limites por pergunta |
-| `PRM_INTELLIGENCE_HISTORY_MESSAGES` / `_HISTORY_CHARS` | `16` / `24000` | Contexto |
-| `PRM_INTELLIGENCE_SHARE_CONTACT_DETAILS` | `false` | E-mail/telefone de contatos de fornecedores ao modelo |
-| `PRM_INTELLIGENCE_RETENTION_DAYS` | `180` | Retenção |
-| `PRM_INTELLIGENCE_STORAGE_DIR` | `/app/data/products/intelligence` (compose) | Anexos |
-| `PRM_INTELLIGENCE_MAX_FILE_MB` / `_MAX_FILES_PER_MESSAGE` | `10` / `5` | Anexos |
-| `PRM_INTELLIGENCE_MS_*`, `PRM_INTELLIGENCE_TOKEN_KEY` | vazio | Microsoft (seção 5) |
-| `PRM_INTELLIGENCE_AUTOMATION_ENABLED` | `false` | n8n (seção 6) |
-
-Migrações (somente aditivas): `20261211_0028` (conversas, mensagens, ações) e `20261212_0029` (anexos, contas externas,
-tokens e execuções de automação).
-
-## 11. Próximos passos
-
-1. Testes de vocês na homologação (`http://localhost:8002`) com as contas fictícias.
-2. Registrar o app no Entra ID (seção 5.1) e testar a conexão Microsoft com o Outlook pessoal na homologação.
-3. Subir o n8n interno, importar os workflows, criar tokens de teste e ativar um por vez.
-4. Decidir a liberação em produção: chave (própria ou compartilhada), modelo, quem terá acesso, política de confirmação.
-5. Sincronização bidirecional com o Outlook, transcrições do Teams, WhatsApp oficial, equipes/hierarquia (seção 7),
-   comandos de voz.
+1. **Validação real do Microsoft Graph (usuário):** testar o botão **Conectar Microsoft** em `https://192.168.0.199` com a conta Outlook pessoal; caso o Entra ID recuse `https://192.168.0.199/...`, aplicar a solução de subdomínio DNS + TLS descrita na seção 5.4.
+2. **Testar ferramentas Outlook e Calendário no ambiente real:** listar/ler/responder e-mails, disponibilidade, agendar reunião no Planner + Outlook e remarcar/cancelar.
+3. **Subir e testar o n8n interno (após autorização):** preencher `.env.n8n`, subir `docker/compose.n8n.yaml`, gerar tokens com `scripts/intelligence_service_token.py`, importar os 6 workflows, ativar `PRM_INTELLIGENCE_AUTOMATION_ENABLED=true` e testar um workflow por vez mantendo comunicações externas desligadas.
+4. **Migração Microsoft para tenant corporativo e Teams automático:** quando autorizado pela empresa, migrar o app para o tenant corporativo, habilitar links do Teams nas reuniões e conceder permissões/política de transcrições.
+5. **WhatsApp Business:** após verificação empresarial na Meta e autorização do número, implementar webhook + ferramentas de leitura/rascunho com confirmação.
+6. **Otimização contínua:** monitorar `/api/v1/intelligence/usage` e cache de prompt para manter custo médio próximo de US$ 0,001/pergunta.

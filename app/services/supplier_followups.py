@@ -40,6 +40,7 @@ class Source:
     MISSING_REGISTRATION = "supplier_missing_registration"
     DOCUMENT_EXPIRING = "supplier_document_expiring"
     NEXT_ACTION = "supplier_next_action"
+    STALLED_NEGOTIATION = "supplier_stalled_negotiation"
 
 
 @dataclass(frozen=True)
@@ -57,10 +58,12 @@ RULES = {
     Source.MISSING_REGISTRATION: Rule("reg", "Documento"),
     Source.DOCUMENT_EXPIRING: Rule("d", "Documento"),
     Source.NEXT_ACTION: Rule("nxt", "Próxima ação"),
+    Source.STALLED_NEGOTIATION: Rule("neg", "Negociação parada", "alta", suggest_meeting=True),
 }
 
 # Etapas e categorias do CRM usadas pelas regras (chaves de app.services.suppliers.STAGES / CATEGORIES).
 WAITING_REPLY_STAGE = "aguardando"
+NEGOTIATION_STAGE = "negociacao"
 REGISTRATION_REQUIRED_STAGES = frozenset({"documentacao", "homologacao", "negociacao", "ativo"})
 DORMANT_STAGES = frozenset({"congelado", "descartado"})  # fornecedor parado: sem cobranças automáticas
 HOT_SCORE = "quente"
@@ -216,6 +219,10 @@ def supplier_specs(s, now, today, settings, contacts, stage_changes, hot_changes
     if s.stage == WAITING_REPLY_STAGE and idle_days >= settings.supplier_waiting_reply_days:
         specs.append(Spec(Source.WAITING_REPLY, s, f"Cobrar retorno — {s.name}"[:240],
                           f"Aguardando retorno desde {when}. Registre a resposta do fornecedor para concluir.", due, reference=last_contact))
+    stalled_days = getattr(settings, "supplier_stalled_negotiation_days", 7)
+    if s.stage == NEGOTIATION_STAGE and idle_days >= stalled_days:
+        specs.append(Spec(Source.STALLED_NEGOTIATION, s, f"Negociação parada — {s.name} ({idle_days} dias)"[:240],
+                          f"Fornecedor em Negociação sem interação desde {when}. Retome o contato ou atualize a próxima ação.", due, reference=last_contact))
     future_next = bool(data.get("next_action") and data.get("next_action_date") and data["next_action_date"] >= today.isoformat())
     if s.score == HOT_SCORE and not (future_next or sid in future_tasks or str(sid) in linked_future):
         specs.append(Spec(Source.HOT_NO_NEXT, s, f"{s.name}: fornecedor quente sem próxima ação"[:240],
@@ -273,11 +280,12 @@ def mirror_of(data):
 
 def resolution_reason(activity, last_contact):
     source = activity.details.get("source_type")
-    if source in (Source.INACTIVE, Source.WAITING_REPLY) and last_contact and aware(last_contact) >= aware(activity.created_at):
+    if source in (Source.INACTIVE, Source.WAITING_REPLY, Source.STALLED_NEGOTIATION) and last_contact and aware(last_contact) >= aware(activity.created_at):
         return "Retorno registrado" if source == Source.WAITING_REPLY else "Nova interação registrada"
     return {Source.HOT_NO_NEXT: "Próxima ação definida", Source.MISSING_REGISTRATION: "Ficha cadastral anexada ou etapa alterada",
             Source.DOCUMENT_EXPIRING: "Documento atualizado ou substituído", Source.NEXT_ACTION: "Próxima ação concluída ou removida no fornecedor",
-            Source.WAITING_REPLY: "Fornecedor saiu de “Aguardando retorno”"}.get(source, "Condição deixou de existir")
+            Source.WAITING_REPLY: "Fornecedor saiu de “Aguardando retorno”",
+            Source.STALLED_NEGOTIATION: "Fornecedor saiu de “Negociação”"}.get(source, "Condição deixou de existir")
 
 
 # --------------------------------------------------------------------------------------------- consultas em lote

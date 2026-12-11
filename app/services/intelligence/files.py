@@ -18,7 +18,7 @@ from pathlib import Path
 from app.models.intelligence import IntelligenceFile
 
 IMAGE_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif", b"GIF89a": "image/gif"}
-TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json"}
+TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".vtt": "text/vtt"}
 
 
 # Arquivos compactados (XLSX/DOCX): limites contra "bomba de descompressão".

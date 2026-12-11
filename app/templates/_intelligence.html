@@ -8,6 +8,7 @@
     <p class="intel-side-caption">Suas conversas</p>
     <ul class="intel-list" data-intel-list aria-live="polite"><li class="intel-list-empty">Carregando…</li></ul>
     <p class="intel-side-note">Só você vê as suas conversas.</p>
+    <button type="button" class="intel-mem-btn" data-intel-mem-open>Minha memória (0)</button>
     <p class="intel-side-note" data-intel-usage></p>
   </aside>
   <section class="intel-main" aria-label="Conversa">
@@ -41,4 +42,12 @@
     </form>
     <p class="intel-foot">Respostas geradas por IA a partir dos registros do PRM. Confira os links antes de decidir.</p>
   </section>
+  <dialog class="intel-mem-dialog" data-intel-mem-dialog aria-label="Minha memória individual">
+    <div class="intel-mem-head">
+      <h3>Minha memória individual</h3>
+      <button type="button" class="intel-mem-close" data-intel-mem-close aria-label="Fechar">×</button>
+    </div>
+    <p class="intel-mem-note">A IA usa estas notas apenas como contexto auxiliar nas suas conversas. Só você vê e pode apagar.</p>
+    <ul class="intel-mem-list" data-intel-mem-list></ul>
+  </dialog>
 </div>

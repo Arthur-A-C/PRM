@@ -87,7 +87,7 @@
   const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa",
     atualizar_tarefa: "Atualizar tarefa", concluir_tarefa: "Concluir tarefa", outlook_enviar_email: "Enviar e-mail",
     outlook_responder_email: "Responder e-mail", calendario_criar: "Criar compromisso", calendario_atualizar: "Alterar compromisso",
-    contatos_criar: "Cadastrar contato"};
+    contatos_criar: "Cadastrar contato", agendar_reuniao: "Agendar reunião", remarcar_ou_cancelar_reuniao: "Reunião (remarcar/cancelar)"};
   let pendingFiles = [];
   const attachBox = $("[data-intel-attachments]"), fileInput = $("[data-intel-file]");
   function paintFiles() {
@@ -291,6 +291,33 @@
     try { await api("/microsoft/disconnect", {method: "POST"}); paintMicrosoft(await api("/microsoft/status")); } catch (e) { say(e.message, "error"); }
   };
   $("[data-intel-toggle]").onclick = () => root.classList.toggle("is-side-open");
+  const memBtn = $("[data-intel-mem-open]"), memDialog = $("[data-intel-mem-dialog]"), memList = $("[data-intel-mem-list]");
+  const updateMemCount = n => { if (memBtn) memBtn.textContent = `Minha memória (${n})`; };
+  async function loadMemories() {
+    if (!memList) return;
+    memList.replaceChildren(el("li", "intel-list-empty", "Carregando…"));
+    try {
+      const data = await api("/memories");
+      updateMemCount(data.items.length);
+      memList.replaceChildren();
+      if (!data.items.length) { memList.append(el("li", "intel-list-empty", "Nenhuma memória salva ainda.")); return; }
+      data.items.forEach(m => {
+        const li = el("li", "intel-mem-item"), info = el("div", "intel-mem-info");
+        info.append(el("span", "intel-mem-cat", m.categoria_rotulo), el("strong", null, m.assunto), el("p", null, m.conteudo));
+        const del = el("button", "intel-mem-del", "Apagar"); del.type = "button";
+        del.onclick = async () => {
+          del.disabled = true;
+          try { await api(`/memories/${m.id}`, {method: "DELETE"}); await loadMemories(); }
+          catch (e) { say(e.message, "error"); del.disabled = false; }
+        };
+        li.append(info, del); memList.append(li);
+      });
+    } catch (e) { memList.replaceChildren(el("li", "intel-list-empty", e.message)); }
+  }
+  if (memBtn && memDialog) {
+    memBtn.onclick = () => { memDialog.showModal(); loadMemories(); };
+    $("[data-intel-mem-close]").onclick = () => memDialog.close();
+  }
 
   (async () => {
     try {
@@ -304,6 +331,7 @@
       });
       fileInput.accept = config.files.accept;
       spent = config.usage_today.custo_usd || 0; asked = config.usage_today.perguntas || 0; usageToday();
+      updateMemCount(config.memories_count || 0);
       paintMicrosoft(config.microsoft);
       const flag = new URLSearchParams(location.search).get("microsoft");
       if (flag) {

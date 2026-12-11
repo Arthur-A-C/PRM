@@ -159,6 +159,13 @@ def new_emails(c: Auth, db: DbSession, desde: Annotated[str, Query(max_length=40
     return _run(db, c, "emails", call)
 
 
+PUBLIC_EMAIL_DOMAINS = frozenset({
+    "gmail.com", "googlemail.com", "outlook.com", "outlook.com.br", "hotmail.com", "hotmail.com.br",
+    "live.com", "msn.com", "yahoo.com", "yahoo.com.br", "icloud.com", "me.com",
+    "uol.com.br", "bol.com.br", "terra.com.br", "ig.com.br", "proton.me", "protonmail.com",
+})
+
+
 def supplier_matches(ctx, emails):
     """Liga e-mails a fornecedores visíveis ao funcionário pelo e-mail dos contatos ou pelo domínio do site."""
     from urllib.parse import urlsplit
@@ -175,7 +182,7 @@ def supplier_matches(ctx, emails):
     for supplier in suppliers.values():
         site = ((supplier.data or {}).get("website") or "").strip().lower()
         host = (urlsplit(site if "//" in site else "//" + site).hostname or "").removeprefix("www.")
-        if host:
+        if host and host not in PUBLIC_EMAIL_DOMAINS:
             by_domain[host] = supplier
     out = []
     for email in emails:

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import Field, field_validator
 from sqlalchemy import select, inspect, or_, func
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.dependencies import CurrentAuth, DbSession, AppSettings
 from app.models import User
 from app.models.meetings import Meeting, TranscriptRevision, MeetingRun, MeetingAudio, Activity, ActivityAudit, ActivityAlert
@@ -420,17 +420,28 @@ def player(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession, settings: Ap
 
 
 @router.post("/items", dependencies=[Write])
-def create_item(payload: PlannerItemInput, auth: CurrentAuth, db: DbSession):
+def create_item(payload: PlannerItemInput, auth: CurrentAuth, db: DbSession, settings: Settings = Depends(get_settings)):
     result = planner_hub.create_item(db, auth.user, payload)
     db.commit()
+    if payload.type == "meeting" and result.get("meeting_id"):
+        from app.services.intelligence.calendar_sync import sync_planner_meeting_if_connected
+        active_settings = settings if isinstance(settings, Settings) else get_settings()
+        sync_planner_meeting_if_connected(db, active_settings, auth.user, result["meeting_id"], action="upsert")
     return result
 
 
 @router.patch("/meetings/{identifier}/schedule", dependencies=[Write])
-def schedule(identifier: uuid.UUID, payload: ScheduleInput, auth: CurrentAuth, db: DbSession):
+def schedule(identifier: uuid.UUID, payload: ScheduleInput, auth: CurrentAuth, db: DbSession, settings: Settings = Depends(get_settings)):
     meeting = get_meeting(db, auth.user, identifier, lock=True)
     result = planner_hub.reschedule(db, auth.user, meeting, payload)
     db.commit()
+    from app.services.intelligence.calendar_sync import sync_planner_meeting_if_connected
+    active_settings = settings if isinstance(settings, Settings) else get_settings()
+    sync_planner_meeting_if_connected(
+        db, active_settings, auth.user, meeting.id,
+        action="cancel" if payload.status == "cancelled" else "upsert",
+        reason=payload.reason,
+    )
     return result
 
 

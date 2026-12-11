@@ -117,3 +117,19 @@ html:root .intel .intel-ms[hidden] { display: none; }
 html:root .intel .intel-ms-btn { padding: .25rem .6rem; border: 1px solid var(--cc-line-strong); border-radius: 7px; background: var(--cc-surface); color: var(--cc-primary); font-size: .74rem; font-weight: 600; text-decoration: none; cursor: pointer; }
 html:root .intel .intel-ms-btn[hidden] { display: none; }
 @media (max-width: 900px) { html:root .intel .intel-ms-label { display: none; } }
+
+/* Memória individual */
+html:root .intel .intel-mem-btn { padding: .45rem .6rem; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface-2); color: var(--cc-ink-2); font-size: .78rem; font-weight: 600; text-align: left; cursor: pointer; }
+html:root .intel .intel-mem-btn:hover { border-color: var(--cc-primary); color: var(--cc-primary); }
+html:root .intel .intel-mem-dialog { width: min(36rem, calc(100vw - 2rem)); max-height: 80vh; padding: 1.1rem; border: 1px solid var(--cc-line); border-radius: 12px; background: var(--cc-surface); color: var(--cc-ink); }
+html:root .intel .intel-mem-dialog::backdrop { background: rgba(0,0,0,.45); }
+html:root .intel .intel-mem-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .4rem; }
+html:root .intel .intel-mem-head h3 { margin: 0; font-size: 1rem; }
+html:root .intel .intel-mem-close { width: 1.8rem; height: 1.8rem; border: 0; border-radius: 6px; background: transparent; color: var(--cc-ink-3); font-size: 1.1rem; cursor: pointer; }
+html:root .intel .intel-mem-note { margin: 0 0 .8rem; color: var(--cc-ink-3); font-size: .78rem; }
+html:root .intel .intel-mem-list { display: grid; gap: .5rem; max-height: 55vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+html:root .intel .intel-mem-item { display: flex; align-items: flex-start; justify-content: space-between; gap: .6rem; padding: .6rem .75rem; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface-2); }
+html:root .intel .intel-mem-info { display: grid; gap: .15rem; min-width: 0; }
+html:root .intel .intel-mem-cat { color: var(--cc-primary); font-size: .7rem; font-weight: 700; text-transform: uppercase; }
+html:root .intel .intel-mem-info p { margin: 0; color: var(--cc-ink-2); font-size: .82rem; overflow-wrap: anywhere; }
+html:root .intel .intel-mem-del { flex: none; padding: .25rem .55rem; border: 1px solid var(--cc-line-strong); border-radius: 6px; background: var(--cc-surface); color: var(--cc-alert); font-size: .74rem; font-weight: 600; cursor: pointer; }

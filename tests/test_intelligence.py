@@ -370,12 +370,17 @@ def test_migration_matches_models(world):
     from sqlalchemy import inspect
     fresh = create_engine("sqlite://", poolclass=StaticPool)
     Organization.__table__.create(fresh); User.__table__.create(fresh)
+    for table in MEETING_TABLES:
+        table.create(fresh)
     modules = []
-    for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation"):
+    for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation",
+                 "20261212_0030_intelligence_memory_and_calendar_sync"):
         spec = importlib.util.spec_from_file_location(name, Path(f"migrations/versions/{name}.py"))
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         modules.append(module)
-    assert modules[0].down_revision == "20261126_0027" and modules[1].down_revision == modules[0].revision
+    assert modules[0].down_revision == "20261126_0027"
+    assert modules[1].down_revision == modules[0].revision
+    assert modules[2].down_revision == modules[1].revision
     with fresh.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             for module in modules:

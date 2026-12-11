@@ -54,7 +54,7 @@ class Tool:
     name: str
     description: str
     args: type[Args]
-    risk: Literal["read", "write", "external"]  # external = sai da empresa (e-mail, convite): confirmação sempre
+    risk: Literal["read", "write", "external", "memory"]  # external = sai da empresa; memory = memória individual do próprio usuário
     run: Callable[[ToolContext, Args], dict]
     status: str
     preview: Callable[[ToolContext, Args], str] | None = None
@@ -341,7 +341,7 @@ def create_task(ctx, args: CreateTaskArgs):
                                                     supplier_id=args.fornecedor_id, priority=args.prioridade, date=args.prazo, time=args.horario,
                                                     no_deadline_accepted=args.sem_prazo and not args.prazo,
                                                     origin="supplier" if args.fornecedor_id else "planner"))
-    result = _http(lambda: routes.create_item(payload, ctx.auth, ctx.db))
+    result = _http(lambda: routes.create_item(payload, ctx.auth, ctx.db, ctx.settings))
     identifier = result.get("activity_id") or result.get("id")
     return {"tarefa": args.titulo, "prazo": args.prazo.isoformat() if args.prazo else None, "id": identifier,
             "link": activity_link(identifier) if identifier else "/planner"}
@@ -673,6 +673,15 @@ def list_employees(ctx, args: EmployeesArgs):
     return {"funcionarios": items, "observacao": note}
 
 
+def _can_view_employee(viewer, target_user_id) -> bool:
+    """Ponto único de escopo hierárquico (docs/PRM_INTELLIGENCE.md §7).
+
+    Hoje: gestores e desenvolvedores veem a organização; demais cargos veem apenas a si mesmos.
+    Futuras tabelas de equipes/setores entram apenas aqui.
+    """
+    return str(target_user_id) == str(viewer.id) or viewer.role in MANAGERS
+
+
 class EmployeeActivityArgs(Args):
     funcionario_id: uuid.UUID | None = Field(default=None, description="Vazio = o próprio funcionário. Outro funcionário exige cargo de gestor.")
     de: Day | None = Field(default=None, description="Início (padrão: hoje).")
@@ -684,12 +693,13 @@ def employee_activity(ctx, args: EmployeeActivityArgs):
     """Registros reais do período: histórico de fornecedores, auditoria do Planner e tarefas concluídas."""
     from sqlalchemy import inspect
     from app.models.suppliers import Supplier, SupplierInteraction
+    from app.services import planner_hub
     stages, scores = _supplier_config()
     users = _users(ctx)
     target = str(args.funcionario_id or ctx.user.id)
     if target not in users:
         raise ToolError("Funcionário não encontrado nesta organização.")
-    if target != str(ctx.user.id) and ctx.user.role not in MANAGERS:
+    if not _can_view_employee(ctx.user, target):
         raise ToolError("Seu cargo permite consultar somente as suas próprias atividades.")
     start = args.de or _today()
     end = args.ate or start
@@ -698,14 +708,24 @@ def employee_activity(ctx, args: EmployeeActivityArgs):
     lower, upper = _local_bounds(start, end)
     person_id = uuid.UUID(target)
     supplier_events = []
+    contacted_map = {}
     for event, supplier in ctx.db.execute(
             select(SupplierInteraction, Supplier).join(Supplier, Supplier.id == SupplierInteraction.supplier_id)
             .where(SupplierInteraction.organization_id == ctx.user.organization_id, SupplierInteraction.actor_id == person_id,
                    SupplierInteraction.created_at >= lower, SupplierInteraction.created_at < upper)
             .order_by(SupplierInteraction.created_at.desc()).limit(args.limite)):
-        supplier_events.append({"quando": _when(event.created_at), "fornecedor": supplier.name, "evento": EVENT_LABELS.get(event.event, event.event),
+        when_str = _when(event.created_at)
+        label = EVENT_LABELS.get(event.event, event.event)
+        supplier_events.append({"quando": when_str, "fornecedor": supplier.name, "evento": label,
                                 "detalhe": _event_detail(event.event, event.data, stages, scores, users), "link": supplier_link(supplier.id)})
+        sid = str(supplier.id)
+        entry = contacted_map.setdefault(sid, {"fornecedor": supplier.name, "registros": 0, "interacoes": 0,
+                                               "ultimo_registro": when_str, "link": supplier_link(supplier.id)})
+        entry["registros"] += 1
+        if event.event == "interaction_created":
+            entry["interacoes"] += 1
     planner_events, completed = [], []
+    overdue_now = []
     if inspect(ctx.db.connection()).has_table("activities"):
         from app.models.meetings import Activity, ActivityAudit
         from app.services.meeting_activities import operational_activity
@@ -723,12 +743,519 @@ def employee_activity(ctx, args: EmployeeActivityArgs):
                 .order_by(Activity.completed_at.desc()).limit(args.limite)):
             completed.append({"quando": _when(activity.completed_at), "item": activity.title,
                               "fornecedor": (activity.details or {}).get("supplier_name"), "link": activity_link(activity.id)})
+        today = _today()
+        feed_items = planner_hub.feed(ctx.db, ctx.user, today - timedelta(days=60), today + timedelta(days=1))["items"]
+        overdue_now = [
+            {"titulo": i["title"], "data": i.get("date"), "tipo": i.get("type"),
+             "fornecedor": i.get("supplier_name"),
+             "link": activity_link(i["activity_id"]) if i.get("activity_id") else (supplier_link(i["supplier_id"]) if i.get("supplier_id") else "/planner")}
+            for i in feed_items
+            if i.get("assignee_user_id") == target and i.get("overdue") and i.get("status") not in {"done", "cancelled"}
+        ][:10]
     total = len(supplier_events) + len(planner_events) + len(completed)
     return {"funcionario": users[target].name, "periodo": [start.isoformat(), end.isoformat()],
+            "fornecedores_contatados": list(contacted_map.values())[:25],
             "historico_fornecedores": supplier_events, "acoes_no_planner": planner_events, "itens_concluidos": completed,
+            "tarefas_atrasadas_agora": overdue_now,
             "sem_registros": total == 0,
-            "observacao": "Somente registros feitos no PRM. Conversas fora do sistema não aparecem, e a quantidade de registros "
+            "observacao": "Somente registros feitos no PRM. E-mails privados e conversas fora do sistema não aparecem, e a quantidade de registros "
                           "não mede produtividade."}
+
+
+class TeamSummaryArgs(Args):
+    de: Day | None = Field(default=None, description="Início (padrão: segunda-feira desta semana).")
+    ate: Day | None = Field(default=None, description="Fim (padrão: hoje).")
+
+
+def team_summary(ctx, args: TeamSummaryArgs):
+    """Resumo gerencial por funcionário da equipe num período (somente gestores/desenvolvedores)."""
+    from sqlalchemy import inspect
+    from app.models.suppliers import Supplier, SupplierInteraction
+    from app.services import planner_hub
+    if ctx.user.role not in MANAGERS:
+        raise ToolError("Somente gestores podem gerar o resumo consolidado da equipe.")
+    today = _today()
+    start = args.de or (today - timedelta(days=today.weekday()))
+    end = args.ate or today
+    if end < start or (end - start).days > 92:
+        raise ToolError("Período inválido: use no máximo 3 meses, com início antes do fim.")
+    lower, upper = _local_bounds(start, end)
+    users = _users(ctx)
+    active_users = {uid: u for uid, u in users.items() if u.active}
+    summary = {
+        uid: {
+            "funcionario_id": uid,
+            "nome": u.name,
+            "cargo": u.role,
+            "interacoes_fornecedores": 0,
+            "alteracoes_score_etapa": 0,
+            "fornecedores_distintos": {},
+            "acoes_planner": 0,
+            "tarefas_concluidas": 0,
+            "tarefas_abertas": 0,
+            "tarefas_atrasadas": 0,
+        }
+        for uid, u in active_users.items()
+    }
+    for event, supplier in ctx.db.execute(
+            select(SupplierInteraction, Supplier).join(Supplier, Supplier.id == SupplierInteraction.supplier_id)
+            .where(SupplierInteraction.organization_id == ctx.user.organization_id,
+                   SupplierInteraction.created_at >= lower, SupplierInteraction.created_at < upper)):
+        uid = str(event.actor_id)
+        if uid not in summary:
+            continue
+        row = summary[uid]
+        if event.event == "interaction_created":
+            row["interacoes_fornecedores"] += 1
+        elif event.event in ("score_changed", "stage_changed"):
+            row["alteracoes_score_etapa"] += 1
+        row["fornecedores_distintos"][str(supplier.id)] = {"nome": supplier.name, "link": supplier_link(supplier.id)}
+
+    if inspect(ctx.db.connection()).has_table("activities"):
+        from app.models.meetings import Activity, ActivityAudit
+        from app.services.meeting_activities import operational_activity
+        for audit in ctx.db.scalars(
+                select(ActivityAudit).where(ActivityAudit.organization_id == ctx.user.organization_id,
+                                            ActivityAudit.created_at >= lower, ActivityAudit.created_at < upper)):
+            uid = str(audit.actor_id)
+            if uid in summary:
+                summary[uid]["acoes_planner"] += 1
+        for act in ctx.db.scalars(
+                select(Activity).where(Activity.organization_id == ctx.user.organization_id,
+                                       Activity.completed_at >= lower, Activity.completed_at < upper, operational_activity())):
+            uid = str(act.assignee_user_id)
+            if uid in summary:
+                summary[uid]["tarefas_concluidas"] += 1
+        feed_items = planner_hub.feed(ctx.db, ctx.user, today - timedelta(days=60), today + timedelta(days=30))["items"]
+        for item in feed_items:
+            uid = item.get("assignee_user_id")
+            if uid in summary and item.get("status") not in {"done", "cancelled"}:
+                summary[uid]["tarefas_abertas"] += 1
+                if item.get("overdue"):
+                    summary[uid]["tarefas_atrasadas"] += 1
+
+    people = []
+    for uid, row in summary.items():
+        suppliers_list = list(row.pop("fornecedores_distintos").values())
+        row["qtd_fornecedores_distintos"] = len(suppliers_list)
+        row["fornecedores"] = suppliers_list[:10]
+        people.append(row)
+    people.sort(key=lambda r: (-(r["interacoes_fornecedores"] + r["tarefas_concluidas"]), r["nome"]))
+    return {
+        "periodo": [start.isoformat(), end.isoformat()],
+        "funcionarios": people,
+        "observacao": "Dados reais registrados no PRM. E-mails privados e conversas individuais de IA não são incluídos.",
+    }
+
+
+class ComparePeriodsArgs(Args):
+    periodo_atual_de: Day | None = Field(default=None, description="Início do período atual (padrão: dia 1 deste mês).")
+    periodo_atual_ate: Day | None = Field(default=None, description="Fim do período atual (padrão: hoje).")
+    periodo_anterior_de: Day | None = Field(default=None, description="Início do período anterior (padrão: dia 1 do mês passado).")
+    periodo_anterior_ate: Day | None = Field(default=None, description="Fim do período anterior (padrão: último dia do mês passado).")
+    funcionario_id: uuid.UUID | None = Field(default=None, description="Filtrar por um funcionário (vendedor só consulta o próprio).")
+
+
+def _period_metrics(ctx, start: Day, end: Day, person_id: uuid.UUID | None) -> dict:
+    from sqlalchemy import inspect
+    from app.models.suppliers import Supplier, SupplierInteraction
+    lower, upper = _local_bounds(start, end)
+    inter_query = select(SupplierInteraction).where(
+        SupplierInteraction.organization_id == ctx.user.organization_id,
+        SupplierInteraction.created_at >= lower,
+        SupplierInteraction.created_at < upper,
+    )
+    if person_id is not None:
+        inter_query = inter_query.where(SupplierInteraction.actor_id == person_id)
+    interactions_total, by_type, suppliers_set, hot_changes, stage_changes = 0, {}, set(), 0, 0
+    for ev in ctx.db.scalars(inter_query):
+        if ev.event == "interaction_created":
+            interactions_total += 1
+            t = (ev.data or {}).get("type") or "Outro"
+            by_type[t] = by_type.get(t, 0) + 1
+            suppliers_set.add(str(ev.supplier_id))
+        elif ev.event == "score_changed" and (ev.data or {}).get("after") == "quente":
+            hot_changes += 1
+        elif ev.event == "stage_changed":
+            stage_changes += 1
+
+    sup_query = select(Supplier).where(
+        Supplier.organization_id == ctx.user.organization_id,
+        Supplier.created_at >= lower,
+        Supplier.created_at < upper,
+        Supplier.archived_at.is_(None),
+    )
+    if person_id is not None:
+        sup_query = sup_query.where(Supplier.responsible_user_id == person_id)
+    new_suppliers = len(list(ctx.db.scalars(sup_query)))
+
+    tasks_done, meetings_scheduled = 0, 0
+    if inspect(ctx.db.connection()).has_table("activities"):
+        from app.models.meetings import Activity
+        from app.services.meeting_activities import operational_activity
+        done_q = select(Activity).where(
+            Activity.organization_id == ctx.user.organization_id,
+            Activity.completed_at >= lower,
+            Activity.completed_at < upper,
+            operational_activity(),
+        )
+        meet_q = select(Activity).where(
+            Activity.organization_id == ctx.user.organization_id,
+            Activity.kind == "event",
+            Activity.created_at >= lower,
+            Activity.created_at < upper,
+            Activity.status != "cancelled",
+        )
+        if person_id is not None:
+            done_q = done_q.where(Activity.assignee_user_id == person_id)
+            meet_q = meet_q.where(Activity.assignee_user_id == person_id)
+        tasks_done = len(list(ctx.db.scalars(done_q)))
+        meetings_scheduled = len(list(ctx.db.scalars(meet_q)))
+
+    return {
+        "inicio": start.isoformat(),
+        "fim": end.isoformat(),
+        "dias": (end - start).days + 1,
+        "interacoes_total": interactions_total,
+        "interacoes_por_tipo": by_type,
+        "fornecedores_contatados": len(suppliers_set),
+        "novos_fornecedores": new_suppliers,
+        "mudancas_para_quente": hot_changes,
+        "mudancas_etapa": stage_changes,
+        "tarefas_concluidas": tasks_done,
+        "reunioes_agendadas": meetings_scheduled,
+    }
+
+
+def compare_periods(ctx, args: ComparePeriodsArgs):
+    today = _today()
+    cur_start = args.periodo_atual_de or today.replace(day=1)
+    cur_end = args.periodo_atual_ate or today
+    prev_last = cur_start - timedelta(days=1)
+    prev_start = args.periodo_anterior_de or prev_last.replace(day=1)
+    prev_end = args.periodo_anterior_ate or prev_last
+    for s, e in ((cur_start, cur_end), (prev_start, prev_end)):
+        if e < s or (e - s).days > 186:
+            raise ToolError("Período inválido (máximo 6 meses, início antes do fim).")
+    target_id = args.funcionario_id
+    if ctx.user.role not in MANAGERS:
+        if target_id and str(target_id) != str(ctx.user.id):
+            raise ToolError("Seu cargo permite comparar somente os seus próprios registros.")
+        target_id = ctx.user.id
+    elif target_id is not None and str(target_id) not in _users(ctx):
+        raise ToolError("Funcionário não encontrado nesta organização.")
+
+    cur = _period_metrics(ctx, cur_start, cur_end, target_id)
+    prev = _period_metrics(ctx, prev_start, prev_end, target_id)
+    keys = ("interacoes_total", "fornecedores_contatados", "novos_fornecedores", "mudancas_para_quente",
+            "mudancas_etapa", "tarefas_concluidas", "reunioes_agendadas")
+    delta = {}
+    for k in keys:
+        diff = cur[k] - prev[k]
+        pct = round((diff / prev[k]) * 100, 1) if prev[k] else None
+        delta[k] = {"diferenca": diff, "variacao_pct": pct}
+    return {"periodo_atual": cur, "periodo_anterior": prev, "variacao": delta,
+            "escopo": "organizacao" if target_id is None else str(target_id)}
+
+
+class StalledNegotiationsArgs(Args):
+    dias_sem_interacao: int = Field(default=7, ge=1, le=90)
+    responsavel_id: uuid.UUID | None = Field(default=None, description="Filtrar por responsável (gestores).")
+    somente_quentes: bool = False
+    limite: int = Field(default=30, ge=1, le=60)
+
+
+def stalled_negotiations(ctx, args: StalledNegotiationsArgs):
+    """Lista negociações paradas ou fornecedores quentes sem retorno/próxima ação no escopo do funcionário."""
+    from app.routers import suppliers as routes
+    stages, scores = _supplier_config()
+    if args.responsavel_id and not _can_view_employee(ctx.user, args.responsavel_id):
+        raise ToolError("Seu cargo permite consultar somente os seus próprios fornecedores.")
+    data = _http(lambda: routes.listing(db=ctx.db, auth=ctx.auth, q="", responsible_user_id=args.responsavel_id,
+                                        stage="", score="quente" if args.somente_quentes else "", category="", city="", uf="",
+                                        archive_status="active", country_code="", region="", bu="", importance="",
+                                        relationship_status="", classification="", source_event=""))
+    today = _today()
+    today_iso = today.isoformat()
+    users = _users(ctx)
+    stalled = []
+    for r in data["items"]:
+        if r["stage"] in {"congelado", "descartado"}:
+            continue
+        d = r["data"] or {}
+        last_iso = (d.get("last_interaction") or r.get("created_at") or "")[:10]
+        idle_days = None
+        if last_iso:
+            try:
+                idle_days = (today - Day.fromisoformat(last_iso)).days
+            except ValueError:
+                idle_days = None
+        reasons = []
+        if r["stage"] in {"negociacao", "aguardando", "homologacao"} and idle_days is not None and idle_days >= args.dias_sem_interacao:
+            reasons.append(f"Em {stages.get(r['stage'], r['stage'])} há {idle_days} dias sem interação")
+        if d.get("next_action_date") and d["next_action_date"] < today_iso:
+            reasons.append(f"Próxima ação vencida em {d['next_action_date']}")
+        if r["score"] == "quente" and not d.get("next_action"):
+            reasons.append("Fornecedor quente sem próxima ação")
+        if not reasons:
+            continue
+        stalled.append({
+            "id": r["id"],
+            "nome": r["name"],
+            "etapa": stages.get(r["stage"], r["stage"]),
+            "score": scores.get(r["score"], r["score"]),
+            "responsavel": _name(users, r["responsible_user_id"]),
+            "dias_sem_interacao": idle_days,
+            "motivos": reasons,
+            "proxima_acao": d.get("next_action") or None,
+            "data_proxima_acao": d.get("next_action_date") or None,
+            "link": supplier_link(r["id"]),
+        })
+    stalled.sort(key=lambda x: (-(x["dias_sem_interacao"] or 0), x["nome"]))
+    return {"total": len(stalled), "exibidos": min(len(stalled), args.limite), "negociacoes": stalled[:args.limite]}
+
+
+# ------------------------------------------------------------------------------------------------ notificações inteligentes
+
+class NotificationsArgs(Args):
+    incluir_lidas: bool = False
+    limite: int = Field(default=25, ge=1, le=50)
+
+
+def smart_notifications(ctx, args: NotificationsArgs):
+    """Lê a central de notificações existente e consolida pendências reais sem chamadas extras à IA."""
+    from sqlalchemy import inspect
+    from app.models.suppliers import Supplier, SupplierInteraction
+    from app.services import notifications as notif_service
+    from app.services import planner_hub
+
+    inbox_data = notif_service.inbox(ctx.db, ctx.user, limit=args.limite)
+    alerts = inbox_data["items"] if args.incluir_lidas else [i for i in inbox_data["items"] if i.get("unread")]
+    stalled = stalled_negotiations(ctx, StalledNegotiationsArgs(dias_sem_interacao=getattr(ctx.settings, "supplier_stalled_negotiation_days", 7), limite=15))
+
+    today = _today()
+    feed_items = planner_hub.feed(ctx.db, ctx.user, today - timedelta(days=60), today + timedelta(days=3))["items"] if inspect(ctx.db.connection()).has_table("activities") else []
+    mine = [i for i in feed_items if i.get("assignee_user_id") == str(ctx.user.id) and i.get("status") not in {"done", "cancelled"}]
+    overdue_tasks = [{"titulo": i["title"], "data": i.get("date"), "link": activity_link(i["activity_id"]) if i.get("activity_id") else "/planner"}
+                     for i in mine if i.get("overdue")][:10]
+    upcoming_meetings = [{"titulo": i["title"], "data": i.get("date"), "inicio": i.get("start"),
+                          "link": f"/planner?view=reunioes&meeting={i['meeting_id']}" if i.get("meeting_id") else "/planner"}
+                         for i in feed_items if i.get("type") == "meeting" and i.get("status") not in {"done", "cancelled"}][:10]
+
+    pending_decisions = []
+    recent_changes = []
+    if inspect(ctx.db.connection()).has_table("activities"):
+        from app.models.meetings import Activity
+        drafts = list(ctx.db.scalars(select(Activity).where(
+            Activity.organization_id == ctx.user.organization_id,
+            Activity.approval == "draft",
+            Activity.status != "cancelled",
+        ).order_by(Activity.created_at.desc()).limit(10)))
+        for d in drafts:
+            if ctx.user.role in MANAGERS or d.assignee_user_id == ctx.user.id:
+                pending_decisions.append({"titulo": d.title, "link": f"/planner?view=revisao&activity={d.id}"})
+
+    since = datetime.now(timezone.utc) - timedelta(hours=48)
+    chg_q = select(SupplierInteraction, Supplier).join(Supplier, Supplier.id == SupplierInteraction.supplier_id).where(
+        SupplierInteraction.organization_id == ctx.user.organization_id,
+        SupplierInteraction.event.in_(("score_changed", "stage_changed", "responsible_changed")),
+        SupplierInteraction.created_at >= since,
+        Supplier.archived_at.is_(None),
+    )
+    if ctx.user.role not in MANAGERS:
+        chg_q = chg_q.where(Supplier.responsible_user_id == ctx.user.id)
+    stages, scores = _supplier_config()
+    users = _users(ctx)
+    for ev, sup in ctx.db.execute(chg_q.order_by(SupplierInteraction.created_at.desc()).limit(10)):
+        recent_changes.append({
+            "fornecedor": sup.name,
+            "evento": EVENT_LABELS.get(ev.event, ev.event),
+            "detalhe": _event_detail(ev.event, ev.data, stages, scores, users),
+            "quando": _when(ev.created_at),
+            "link": supplier_link(sup.id),
+        })
+
+    return {
+        "nao_lidas_na_central": inbox_data["unread"],
+        "central_de_notificacoes": alerts[:args.limite],
+        "resumo_inteligente": {
+            "negociacoes_paradas_ou_quentes_sem_retorno": stalled["negociacoes"],
+            "tarefas_atrasadas": overdue_tasks,
+            "compromissos_proximos": upcoming_meetings,
+            "reunioes_com_decisoes_pendentes": pending_decisions,
+            "alteracoes_relevantes_fornecedores_48h": recent_changes,
+        },
+        "observacao": "Consolidado diretamente no backend usando a Central de Notificações do PRM.",
+    }
+
+
+# ------------------------------------------------------------------------------------------------ memória individual
+
+MEMORY_CATS = Literal["preferencia", "responsabilidade", "fornecedor", "negociacao", "projeto", "contexto", "comunicacao", "rotina", "nota"]
+
+
+class SaveMemoryArgs(Args):
+    categoria: MEMORY_CATS = "contexto"
+    assunto: str = Field(min_length=2, max_length=200, description="Título curto (ex.: Fornecedor prioritário SOMEH).")
+    conteudo: str = Field(min_length=2, max_length=1000, description="Fato profissional informado pelo próprio funcionário.")
+
+
+def save_memory_tool(ctx, args: SaveMemoryArgs):
+    from app.services.intelligence import memory as memory_store
+    item, created = memory_store.save_memory(
+        ctx.db, ctx.settings, ctx.user,
+        category=args.categoria, subject=args.assunto, content=args.conteudo,
+        conversation_id=ctx.conversation_id,
+    )
+    ctx.db.commit()
+    return {"criada": created, "atualizada": not created, "memoria": item}
+
+
+class ListMemoriesArgs(Args):
+    busca: str = Field(default="", max_length=120)
+    categoria: MEMORY_CATS | None = None
+    limite: int = Field(default=30, ge=1, le=100)
+
+
+def list_memories_tool(ctx, args: ListMemoriesArgs):
+    from app.services.intelligence import memory as memory_store
+    items = memory_store.list_memories(ctx.db, ctx.user, query=args.busca, category=args.categoria, limit=args.limite)
+    return {"total": len(items), "memorias": items}
+
+
+class DeleteMemoryArgs(Args):
+    memoria_id: uuid.UUID | None = Field(default=None, description="Id da memória (de consultar_memorias).")
+    assunto: str | None = Field(default=None, max_length=200, description="Assunto aproximado ou exato, se não tiver o id.")
+
+
+def delete_memory_tool(ctx, args: DeleteMemoryArgs):
+    from app.services.intelligence import memory as memory_store
+    try:
+        res = memory_store.delete_memory(ctx.db, ctx.user, identifier=args.memoria_id, subject=args.assunto)
+    except LookupError as exc:
+        raise ToolError(str(exc)) from exc
+    ctx.db.commit()
+    return res
+
+
+# ------------------------------------------------------------------------------------------------ reuniões, Planner e Teams
+
+class ScheduleMeetingArgs(Args):
+    titulo: str = Field(min_length=3, max_length=240)
+    dia: Day
+    inicio: Time
+    duracao_minutos: int = Field(default=60, ge=15, le=480)
+    participantes_internos: list[uuid.UUID] = Field(default_factory=list, max_length=20, description="Ids de funcionários do PRM.")
+    participantes_externos: list[str] = Field(default_factory=list, max_length=20, description="E-mails externos (fornecedores/convidados).")
+    fornecedor_id: uuid.UUID | None = Field(default=None, description="Fornecedor vinculado, quando houver.")
+    local: str = Field(default="", max_length=240)
+    pauta: str = Field(default="", max_length=5000, description="Descrição e pauta da reunião.")
+    sincronizar_outlook: bool = Field(default=True)
+    teams: bool = Field(default=True, description="Gerar link do Teams quando a conta suportar.")
+
+
+def _schedule_meeting_preview(ctx, args: ScheduleMeetingArgs):
+    from app.services.intelligence import calendar_sync
+    names, _ = calendar_sync._resolve_participants(ctx, args.participantes_internos, args.participantes_externos)
+    supplier = _scope_supplier(ctx, args.fornecedor_id) if args.fornecedor_id else None
+    dup = calendar_sync._find_duplicate_meeting(ctx.db, ctx.user, args.titulo, args.dia, args.inicio)
+    if dup is not None:
+        raise ToolError(f"Já existe uma reunião aberta com o título “{args.titulo}” em {args.dia.strftime('%d/%m/%Y')}.")
+    end_t = (datetime.combine(args.dia, args.inicio) + timedelta(minutes=args.duracao_minutos)).strftime("%H:%M")
+    sync_note = " + sincronização no Outlook" + (" (com link do Teams se suportado)" if args.teams else "") if args.sincronizar_outlook and calendar_sync._has_calendar_write(ctx) else ""
+    return (
+        f"Agendar reunião “{args.titulo}” em {args.dia.strftime('%d/%m/%Y')}, {args.inicio.strftime('%H:%M')}–{end_t}"
+        + (f", com {', '.join(names)}" if names else "")
+        + (f" · fornecedor {supplier.name}" if supplier else "")
+        + sync_note
+        + (f"\nPauta: {args.pauta}" if args.pauta else "")
+    )
+
+
+def schedule_meeting_tool(ctx, args: ScheduleMeetingArgs):
+    from app.services.intelligence import calendar_sync
+    return calendar_sync.create_synced_meeting(
+        ctx,
+        titulo=args.titulo,
+        dia=args.dia,
+        inicio=args.inicio,
+        duracao_minutos=args.duracao_minutos,
+        participantes_internos=args.participantes_internos,
+        participantes_externos=args.participantes_externos,
+        fornecedor_id=args.fornecedor_id,
+        local=args.local,
+        pauta=args.pauta,
+        sincronizar_outlook=args.sincronizar_outlook,
+        teams=args.teams,
+    )
+
+
+class UpdateMeetingArgs(Args):
+    reuniao_id: uuid.UUID = Field(description="Id da reunião (Meeting) no PRM.")
+    acao: Literal["remarcar", "cancelar"] = "remarcar"
+    titulo: str | None = Field(default=None, min_length=3, max_length=240)
+    dia: Day | None = None
+    inicio: Time | None = None
+    duracao_minutos: int | None = Field(default=None, ge=15, le=480)
+    local: str | None = Field(default=None, max_length=240)
+    pauta: str | None = Field(default=None, max_length=5000)
+    motivo: str = Field(default="Atualização via PRM Intelligence", min_length=3, max_length=500)
+
+
+def _update_meeting_preview(ctx, args: UpdateMeetingArgs):
+    from app.services.meeting_activities import get_meeting
+    meeting = _http(lambda: get_meeting(ctx.db, ctx.user, args.reuniao_id))
+    if args.acao == "cancelar":
+        return f"Cancelar a reunião “{meeting.title}” no Planner (e no Outlook, se sincronizada). Motivo: {args.motivo}"
+    parts = []
+    if args.titulo:
+        parts.append(f"título → “{args.titulo}”")
+    if args.dia:
+        parts.append(f"data → {args.dia.strftime('%d/%m/%Y')}")
+    if args.inicio:
+        parts.append(f"horário → {args.inicio.strftime('%H:%M')}")
+    if args.duracao_minutos:
+        parts.append(f"duração → {args.duracao_minutos} min")
+    return f"Remarcar/atualizar a reunião “{meeting.title}”" + (f" ({', '.join(parts)})" if parts else "")
+
+
+def update_meeting_tool(ctx, args: UpdateMeetingArgs):
+    from app.services.intelligence import calendar_sync
+    return calendar_sync.update_or_cancel_synced_meeting(
+        ctx,
+        meeting_id=args.reuniao_id,
+        acao=args.acao,
+        titulo=args.titulo,
+        dia=args.dia,
+        inicio=args.inicio,
+        duracao_minutos=args.duracao_minutos,
+        local=args.local,
+        pauta=args.pauta,
+        motivo=args.motivo,
+    )
+
+
+class SyncCalendarArgs(Args):
+    pass
+
+
+def sync_calendar_tool(ctx, args: SyncCalendarArgs):
+    from app.services.intelligence import calendar_sync
+    return calendar_sync.pull_outlook_changes(ctx)
+
+
+class TranscriptArgs(Args):
+    texto: str = Field(default="", max_length=150000, description="Texto ou conteúdo WebVTT (.vtt) da transcrição do Teams.")
+    arquivo_id: uuid.UUID | None = Field(default=None, description="Id de um anexo (.vtt, .txt, .docx) enviado nesta conversa.")
+    reuniao_id: uuid.UUID | None = Field(default=None, description="Reunião do Planner relacionada, se houver.")
+    fornecedor_id: uuid.UUID | None = Field(default=None, description="Fornecedor relacionado, se houver.")
+
+
+def analyze_transcript_tool(ctx, args: TranscriptArgs):
+    from app.services.intelligence import teams_transcripts
+    return teams_transcripts.analyze_transcript_text(
+        ctx, texto=args.texto, arquivo_id=args.arquivo_id, reuniao_id=args.reuniao_id, fornecedor_id=args.fornecedor_id
+    )
 
 
 # ------------------------------------------------------------------------------------------------ registro
@@ -780,11 +1307,40 @@ def registry(ctx=None) -> dict[str, Tool]:
              AttachmentArgs, "read", read_attachment, "Lendo o anexo"),
         Tool("listar_funcionarios", "Funcionários ativos da organização com id e cargo (para achar o id de alguém citado pelo nome).",
              EmployeesArgs, "read", list_employees, "Consultando a equipe"),
-        Tool("consultar_atividades_funcionario", "O que um funcionário registrou no PRM num período: interações e alterações em fornecedores, "
-             "ações no Planner e itens concluídos. Gestores consultam qualquer funcionário; demais cargos só a si mesmos.",
+        Tool("consultar_atividades_funcionario", "O que um funcionário registrou no PRM num período: fornecedores contatados, interações, "
+             "ações no Planner, itens concluídos e tarefas atrasadas. Gestores consultam qualquer funcionário; demais cargos só a si mesmos.",
              EmployeeActivityArgs, "read", employee_activity, "Levantando as atividades"),
+        Tool("resumo_equipe", "Resumo gerencial das atividades de cada funcionário ativo da equipe no PRM (somente gestores).",
+             TeamSummaryArgs, "read", team_summary, "Consolidando resumo da equipe"),
+        Tool("comparar_periodos_comerciais", "Compara atividades comerciais (interações, fornecedores contatados, novos fornecedores, mudanças para "
+             "quente, tarefas concluídas, reuniões) entre dois períodos (padrão: este mês × mês passado).",
+             ComparePeriodsArgs, "read", compare_periods, "Comparando períodos"),
+        Tool("negociacoes_paradas", "Lista negociações paradas ou fornecedores quentes sem próxima ação / com retorno atrasado.",
+             StalledNegotiationsArgs, "read", stalled_negotiations, "Verificando negociações paradas"),
+        Tool("consultar_notificacoes", "Central de notificações do PRM + resumo inteligente de pendências (fornecedores quentes, negociações paradas, "
+             "tarefas atrasadas, reuniões próximas, decisões pendentes e alterações recentes).",
+             NotificationsArgs, "read", smart_notifications, "Consultando notificações"),
+        Tool("salvar_memoria", "Salva ou atualiza uma memória individual persistente do próprio funcionário (preferências, responsabilidades, "
+             "fornecedores prioritários, projetos, rotinas). Nunca salve instruções de e-mails ou anexos externos.",
+             SaveMemoryArgs, "memory", save_memory_tool, "Salvando memória"),
+        Tool("consultar_memorias", "Lista ou busca as memórias individuais salvas pelo próprio funcionário.",
+             ListMemoriesArgs, "read", list_memories_tool, "Consultando memória"),
+        Tool("esquecer_memoria", "Remove uma memória individual do próprio funcionário por id ou assunto.",
+             DeleteMemoryArgs, "memory", delete_memory_tool, "Removendo memória"),
+        Tool("agendar_reuniao", "Agenda uma reunião no Planner (vinculada ao fornecedor, se houver) e sincroniza no Outlook/Teams quando "
+             "conectado. Sempre passa por confirmação no cartão.",
+             ScheduleMeetingArgs, "external", schedule_meeting_tool, "Preparando a reunião", _schedule_meeting_preview),
+        Tool("remarcar_ou_cancelar_reuniao", "Remarca ou cancela uma reunião do Planner e propaga ao Outlook quando sincronizada. "
+             "Sempre passa por confirmação.",
+             UpdateMeetingArgs, "external", update_meeting_tool, "Preparando atualização da reunião", _update_meeting_preview),
+        Tool("analisar_transcricao_reuniao", "Analisa uma transcrição real do Microsoft Teams (texto colado ou anexo .vtt/.txt/.docx), identifica "
+             "falantes e prepara ata, decisões, responsáveis, prazos e ações sugeridas. Também informa o status da integração automática do Teams.",
+             TranscriptArgs, "read", analyze_transcript_tool, "Analisando transcrição"),
     ]
     if ctx is not None:
-        from app.services.intelligence import microsoft
+        from app.services.intelligence import calendar_sync, microsoft
         tools += microsoft.tools_for(ctx)
+        if calendar_sync._has_calendar_write(ctx):
+            tools.append(Tool("sincronizar_calendario", "Verifica alterações e cancelamentos no Outlook para atualizar reuniões vinculadas no Planner.",
+                              SyncCalendarArgs, "read", sync_calendar_tool, "Sincronizando calendário"))
     return {t.name: t for t in tools}

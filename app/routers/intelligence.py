@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.dependencies import AppSettings, CurrentAuth, DbSession
 from app.services.access import MANAGERS
-from app.services.intelligence import engine, files as file_store, microsoft, providers, usage
+from app.services.intelligence import engine, files as file_store, memory as memory_store, microsoft, providers, usage
 from app.services.intelligence.tools import ZONE
 from app.services.security import secrets_match
 
@@ -58,8 +58,9 @@ def config(auth: CurrentAuth, db: DbSession, settings: AppSettings):
             "daily_requests": settings.intelligence_daily_requests_per_user, "user": {"name": auth.user.name, "role": auth.user.role},
             "suggestions": SUGGESTIONS["gestor" if auth.user.role in MANAGERS else "vendedor"],
             "files": {"max_mb": settings.intelligence_max_file_mb, "max_per_message": settings.intelligence_max_files_per_message,
-                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md"},
+                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.vtt"},
             "usage_today": {"perguntas": today["perguntas"], "custo_usd": today["custo_usd"]},
+            "memories_count": memory_store.count_memories(db, auth.user),
             "microsoft": microsoft.status(db, settings, auth.user),
             "integrations": {"outlook": True, "calendar": True, "teams": True, "whatsapp": False, "n8n": settings.intelligence_automation_enabled}}
 
@@ -177,6 +178,7 @@ def microsoft_connect(auth: CurrentAuth, settings: AppSettings):
     except microsoft.MicrosoftError as exc:
         raise HTTPException(409, str(exc)) from exc
     response = RedirectResponse(url, status_code=303)
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(microsoft.COOKIE, cookie, max_age=600, httponly=True, secure=settings.session_cookie_secure,
                         samesite="lax", path="/api/v1/intelligence/microsoft")
     return response
@@ -200,6 +202,7 @@ def _callback(request, auth, db, settings):
         except microsoft.MicrosoftError:
             db.rollback()
             response = RedirectResponse(target + "erro", status_code=303)
+    response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(microsoft.COOKIE, path="/api/v1/intelligence/microsoft")
     return response
 
@@ -207,3 +210,27 @@ def _callback(request, auth, db, settings):
 @router.post("/microsoft/disconnect", dependencies=WRITE)
 def microsoft_disconnect(auth: CurrentAuth, db: DbSession):
     return {"disconnected": microsoft.disconnect(db, auth.user)}
+
+
+# ------------------------------------------------------------------------------------------------ Memória individual
+
+@router.get("/memories")
+def list_memories(auth: CurrentAuth, db: DbSession, q: str = "", categoria: str | None = None):
+    try:
+        items = memory_store.list_memories(db, auth.user, query=q, category=categoria)
+    except Exception as exc:
+        from app.services.intelligence.tools import ToolError
+        if isinstance(exc, ToolError):
+            raise HTTPException(422, str(exc)) from exc
+        raise
+    return {"items": items}
+
+
+@router.delete("/memories/{identifier}", dependencies=WRITE)
+def delete_memory(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession):
+    try:
+        result = memory_store.delete_memory(db, auth.user, identifier=identifier)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    db.commit()
+    return result

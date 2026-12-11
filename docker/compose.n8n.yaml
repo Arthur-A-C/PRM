@@ -1,0 +1,51 @@
+# n8n interno e isolado para orquestração de automações do PRM Intelligence.
+#
+# Pré-requisitos antes de subir:
+# 1. Copie docker/n8n.env.example para um arquivo fora do Git (ex.: C:\Users\PW\Documents\PRM-deploy-backups\fase-a-seguranca-20261127\.env.n8n)
+#    e gere N8N_ENCRYPTION_KEY e N8N_BASIC_AUTH_PASSWORD fortes.
+# 2. Suba somente após autorizar a automação no PRM (PRM_INTELLIGENCE_AUTOMATION_ENABLED=true na api):
+#      docker compose -p prm-n8n -f docker/compose.n8n.yaml --env-file <caminho-do-.env.n8n> up -d
+# 3. Acesse apenas localmente em http://127.0.0.1:5678 (nunca exposto diretamente à internet).
+# 4. Importe os workflows de automation/n8n/*.json (todos começam inativos) e crie a credencial Header Auth.
+
+name: prm-n8n
+
+services:
+  n8n:
+    image: n8nio/n8n:1.86.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      N8N_HOST: 127.0.0.1
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http
+      N8N_SECURE_COOKIE: "false"
+      GENERIC_TIMEZONE: America/Sao_Paulo
+      TZ: America/Sao_Paulo
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?defina N8N_ENCRYPTION_KEY (32+ caracteres aleatorios)}
+      N8N_TELEMETRY_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      PRM_BASE_URL: http://api:8000
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - prm_ingress
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  n8n_data:
+
+networks:
+  prm_ingress:
+    external: true
+    name: prm-docker_ingress

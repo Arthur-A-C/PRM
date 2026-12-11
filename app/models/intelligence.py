@@ -122,5 +122,45 @@ class IntelligenceAutomationRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class IntelligenceMemory(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Memória individual persistente do funcionário entre conversas diferentes.
+
+    Sempre isolada por organização e usuário; nunca compartilhada entre funcionários nem acessível a gestores.
+    """
+    __tablename__ = "intelligence_memories"
+    __table_args__ = (Index("ix_intelligence_memories_user_active", "user_id", "archived_at"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    category: Mapped[str] = mapped_column(String(40), default="contexto")
+    subject: Mapped[str] = mapped_column(String(200))
+    content: Mapped[str] = mapped_column(Text, default="")
+    keywords: Mapped[str] = mapped_column(Text, default="")
+    source_conversation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intelligence_conversations.id"), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IntelligenceCalendarLink(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Vínculo de sincronização entre uma reunião do Planner (``Meeting``) e um evento no Outlook do funcionário."""
+    __tablename__ = "intelligence_calendar_links"
+    __table_args__ = (
+        Index("uq_intelligence_cal_links_user_meeting", "user_id", "provider", "meeting_id", unique=True),
+        Index("ix_intelligence_cal_links_ext", "user_id", "provider", "external_event_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    meeting_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("meetings.id"), index=True)
+    activity_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("activities.id"), nullable=True)
+    provider: Mapped[str] = mapped_column(String(30), default="microsoft")
+    external_event_id: Mapped[str] = mapped_column(String(400), default="")
+    external_web_link: Mapped[str] = mapped_column(Text, default="")
+    teams_join_url: Mapped[str] = mapped_column(Text, default="")
+    sync_status: Mapped[str] = mapped_column(String(20), default="synced")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
+
 INTELLIGENCE_MODELS = (IntelligenceConversation, IntelligenceMessage, IntelligenceAction, IntelligenceFile,
-                       IntelligenceExternalAccount, IntelligenceServiceToken, IntelligenceAutomationRun)
+                       IntelligenceExternalAccount, IntelligenceServiceToken, IntelligenceAutomationRun,
+                       IntelligenceMemory, IntelligenceCalendarLink)

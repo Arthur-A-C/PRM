@@ -227,6 +227,12 @@ class Settings(BaseSettings):
     intelligence_ms_scopes: str = "User.Read offline_access Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite"
     # Chave AES-256 (base64, 32 bytes) que cifra os tokens Microsoft. Sem ela, a conexão Microsoft fica indisponível.
     intelligence_token_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    # Memória individual persistente (somente contexto relevante é injetado por pergunta).
+    intelligence_memory_max_items: int = Field(default=200, ge=10, le=1000)
+    intelligence_memory_retrieve_limit: int = Field(default=8, ge=1, le=20)
+    intelligence_memory_context_chars: int = Field(default=2400, ge=400, le=8000)
+    # Negociações paradas (notificação inteligente na etapa de negociação).
+    supplier_stalled_negotiation_days: int = Field(default=7, ge=1, le=90)
     # Endpoints de automação (n8n). Desligados por padrão; cada token age como um funcionário real.
     intelligence_automation_enabled: bool = False
 

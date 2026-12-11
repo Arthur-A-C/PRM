@@ -20,7 +20,7 @@ from app.models.suppliers import AI_MODELS, AUDIT_MODELS, MODELS, Supplier, Supp
 from app.routers import meetings as planner_routes, suppliers as supplier_routes
 from app.services import planner_hub
 from app.services.security import hash_secret
-from app.services.supplier_followups import OPEN, RULES, Source, business_day, evaluate, upcoming
+from app.services.supplier_followups import OPEN, RULES, Source, aware, business_day, evaluate, upcoming
 
 NOW = datetime.now(timezone.utc)
 TODAY = NOW.astimezone(ZoneInfo("America/Sao_Paulo")).date()
@@ -143,7 +143,10 @@ def test_waiting_reply_creates_single_followup_and_reply_completes(w):
     assert entry["type"] == "followup" and entry["supplier_id"] == str(s.id) and entry["source_type"] == Source.WAITING_REPLY
     assert entry["assignee_user_id"] == str(w.bruno.id) and entry["category"] == "Follow-up"
     assert planner_hub.summary(w.db, w.bruno)["suppliers_inactive"] == 1
-    interaction(w, s, -0.01)  # retorno registrado depois da cobrança
+    reply_at = max(NOW, datetime.now(timezone.utc), aware(follow.created_at)) + timedelta(minutes=1)
+    w.db.add(SupplierInteraction(supplier_id=s.id, organization_id=s.organization_id, actor_id=s.responsible_user_id,
+                                 event="interaction_created", data={}, created_at=reply_at))
+    w.db.commit()  # retorno registrado depois da cobrança, independente da duração da suíte
     run(w)
     done = w.db.get(Activity, follow.id)
     assert done.status == "done" and done.details["resolution"] == "Retorno registrado"
