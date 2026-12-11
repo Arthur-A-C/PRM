@@ -48,6 +48,26 @@ def supplier_task_alerts(engine):
         print(f"Avisos de tarefas de fornecedor: {type(exc).__name__}", flush=True)
 
 
+_last_retention = 0.0
+
+
+def intelligence_retention(engine, settings):
+    """Retenção do PRM Intelligence, no máximo uma vez por hora. Falha aqui não para os alertas."""
+    global _last_retention
+    if time.time() - _last_retention < 3600:
+        return
+    _last_retention = time.time()
+    try:
+        if inspect(engine).has_table("intelligence_conversations"):
+            from app.services.intelligence.retention import purge
+            with Session(engine) as db:
+                counts = purge(db, settings)
+            if counts["conversas"]:
+                print(f"PRM Intelligence, retenção: {counts}", flush=True)
+    except Exception as exc:
+        print(f"PRM Intelligence, retenção: {type(exc).__name__}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=["analysis", "cards", "transcription", "alerts", "text"], default="text")
@@ -66,6 +86,7 @@ def main():
                     supplier_followups(engine, settings)
                     supplier_task_alerts(engine)
                     weekly_agenda_drafts(engine, settings)
+                    intelligence_retention(engine, settings)
                 else:
                     for stage in (["analysis", "cards"] if args.stage == "text" else [args.stage]):
                         process_next(engine, settings, stage)

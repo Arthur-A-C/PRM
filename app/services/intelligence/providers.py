@@ -95,7 +95,7 @@ class AnthropicSession:
         self.system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
         self.tools = [{"name": t.name, "description": t.description, "input_schema": t.schema, "eager_input_streaming": True}
                       for t in tools]
-        self.messages = [{"role": m["role"], "content": m["content"]} for m in history]
+        self.messages = [{"role": m["role"], "content": _native(m["content"])} for m in history]
 
     def _stream(self):
         p, s = self.provider, self.provider.settings
@@ -149,6 +149,25 @@ class AnthropicSession:
         self.messages.append({"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": call_id, "content": json.dumps(payload, ensure_ascii=False, default=str),
              **({"is_error": True} if is_error else {})} for call_id, payload, is_error in results]})
+
+
+def _native(content):
+    """Partes neutras do motor -> blocos da Messages API (anexos viram image/document)."""
+    if isinstance(content, str):
+        return content
+    out = []
+    for part in content:
+        if part.get("type") != "attachment":
+            out.append(part)
+        elif part["kind"] == "image":
+            out.append({"type": "image", "source": {"type": "base64", "media_type": part["media_type"], "data": part["data"]}})
+        elif part["kind"] == "pdf":
+            out.append({"type": "document", "title": part["name"][:200],
+                        "source": {"type": "base64", "media_type": "application/pdf", "data": part["data"]}})
+        else:
+            out.append({"type": "document", "title": part["name"][:200],
+                        "source": {"type": "text", "media_type": "text/plain", "data": part.get("text") or "(sem texto)"}})
+    return out
 
 
 def make_provider(settings, client=None) -> Provider:

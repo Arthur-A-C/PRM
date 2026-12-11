@@ -1,17 +1,19 @@
 """API do PRM Intelligence (interface única de conversa). Desligada por padrão: com PRM_INTELLIGENCE_ENABLED=false
-todas as rotas respondem 404 e o menu não aparece. A chave da API de IA fica só no servidor."""
+todas as rotas respondem 404 e o menu não aparece. A chave da API de IA e os tokens Microsoft ficam só no servidor."""
 import json
 import uuid
+from datetime import date, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.dependencies import AppSettings, CurrentAuth, DbSession
 from app.services.access import MANAGERS
-from app.services.intelligence import engine, providers
+from app.services.intelligence import engine, files as file_store, microsoft, providers, usage
+from app.services.intelligence.tools import ZONE
 from app.services.security import secrets_match
 
 
@@ -38,18 +40,40 @@ SUGGESTIONS = {
 
 class MessageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=50000)
+    text: str = Field(default="", max_length=50000)
+    file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+
+
+def _today():
+    return datetime.now(ZONE).date()
 
 
 @router.get("/config")
-def config(auth: CurrentAuth, settings: AppSettings):
+def config(auth: CurrentAuth, db: DbSession, settings: AppSettings):
     configured = bool(settings.intelligence_model.strip() and providers.anthropic_key(settings)) \
         if settings.intelligence_provider.strip().lower() == "anthropic" else False
+    today = usage.report(db, auth.user.organization_id, _today(), _today(), auth.user.id)["total"]
     return {"configured": configured, "provider": settings.intelligence_provider, "model": settings.intelligence_model,
             "confirm_writes": settings.intelligence_confirm_writes, "max_message_chars": settings.intelligence_max_message_chars,
             "daily_requests": settings.intelligence_daily_requests_per_user, "user": {"name": auth.user.name, "role": auth.user.role},
             "suggestions": SUGGESTIONS["gestor" if auth.user.role in MANAGERS else "vendedor"],
-            "integrations": {"outlook": False, "calendar": False, "teams": False, "whatsapp": False, "n8n": False}}
+            "files": {"max_mb": settings.intelligence_max_file_mb, "max_per_message": settings.intelligence_max_files_per_message,
+                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md"},
+            "usage_today": {"perguntas": today["perguntas"], "custo_usd": today["custo_usd"]},
+            "microsoft": microsoft.status(db, settings, auth.user),
+            "integrations": {"outlook": True, "calendar": True, "teams": True, "whatsapp": False, "n8n": settings.intelligence_automation_enabled}}
+
+
+@router.get("/usage")
+def consumption(auth: CurrentAuth, db: DbSession, de: date | None = None, ate: date | None = None, equipe: bool = False):
+    """Consumo (tokens e custo estimado). Cada um vê o seu; gestores podem ver a organização inteira (equipe=true)."""
+    end = ate or _today()
+    start = de or end.replace(day=1)
+    if end < start or (end - start).days > 366:
+        raise HTTPException(422, "Período inválido (máximo de um ano).")
+    if equipe and auth.user.role not in MANAGERS:
+        raise HTTPException(403, "Somente gestores consultam o consumo da equipe.")
+    return usage.report(db, auth.user.organization_id, start, end, None if equipe else auth.user.id)
 
 
 @router.get("/conversations")
@@ -82,6 +106,22 @@ def archive(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession):
     return {"ok": True}
 
 
+@router.post("/conversations/{identifier}/files", dependencies=WRITE, status_code=201)
+def upload(identifier: uuid.UUID, file: Annotated[UploadFile, File()], auth: CurrentAuth, db: DbSession, settings: AppSettings):
+    try:
+        conversation = engine.conversation_scope(db, auth.user, identifier)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    limit = settings.intelligence_max_file_mb * 1024 * 1024
+    data = file.file.read(limit + 1)
+    try:
+        row = file_store.save(db, settings, auth.user, conversation, file.filename or "arquivo", data)
+    except file_store.FileRejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    return file_store.describe(row)
+
+
 @router.post("/conversations/{identifier}/messages", dependencies=WRITE)
 def message(identifier: uuid.UUID, body: MessageInput, auth: CurrentAuth, db: DbSession, settings: AppSettings):
     try:
@@ -90,7 +130,7 @@ def message(identifier: uuid.UUID, body: MessageInput, auth: CurrentAuth, db: Db
         raise HTTPException(404, str(exc)) from exc
     db.rollback()  # encerra a leitura: a pergunta roda numa sessão própria, na thread do streaming
     bind = db.get_bind()
-    turn = engine.Turn(lambda: Session(bind), settings, auth.user.id, identifier, body.text)
+    turn = engine.Turn(lambda: Session(bind), settings, auth.user.id, identifier, body.text, file_ids=body.file_ids)
 
     def events():
         for event in turn.stream():
@@ -118,3 +158,49 @@ def confirm(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession, settings: A
 @router.post("/actions/{identifier}/reject", dependencies=WRITE)
 def reject(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession, settings: AppSettings):
     return _decide(identifier, False, auth, db, settings)
+
+
+# ------------------------------------------------------------------------------------------------ Microsoft 365
+
+@router.get("/microsoft/status")
+def microsoft_status(auth: CurrentAuth, db: DbSession, settings: AppSettings):
+    return microsoft.status(db, settings, auth.user)
+
+
+@router.get("/microsoft/connect")
+def microsoft_connect(auth: CurrentAuth, settings: AppSettings):
+    try:
+        url, cookie = microsoft.start(settings, auth.user)
+    except microsoft.MicrosoftError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    response = RedirectResponse(url, status_code=303)
+    response.set_cookie(microsoft.COOKIE, cookie, max_age=600, httponly=True, secure=settings.session_cookie_secure,
+                        samesite="lax", path="/api/v1/intelligence/microsoft")
+    return response
+
+
+@router.get("/microsoft/callback")
+def microsoft_callback(request: Request, auth: CurrentAuth, db: DbSession, settings: AppSettings):
+    """Volta da Microsoft: confere state + cookie (mesmo funcionário, 10 minutos) e grava os tokens cifrados."""
+    return _callback(request, auth, db, settings)
+
+
+def _callback(request, auth, db, settings):
+    target = "/intelligence?microsoft="
+    params = request.query_params
+    if params.get("error"):
+        response = RedirectResponse(target + "recusado", status_code=303)
+    else:
+        try:
+            microsoft.finish(db, settings, auth.user, params.get("code", ""), params.get("state", ""), request.cookies.get(microsoft.COOKIE))
+            response = RedirectResponse(target + "conectado", status_code=303)
+        except microsoft.MicrosoftError:
+            db.rollback()
+            response = RedirectResponse(target + "erro", status_code=303)
+    response.delete_cookie(microsoft.COOKIE, path="/api/v1/intelligence/microsoft")
+    return response
+
+
+@router.post("/microsoft/disconnect", dependencies=WRITE)
+def microsoft_disconnect(auth: CurrentAuth, db: DbSession):
+    return {"disconnected": microsoft.disconnect(db, auth.user)}
