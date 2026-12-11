@@ -1,0 +1,245 @@
+// PRM Intelligence: conversa com streaming (SSE via fetch), histórico individual e cartões de confirmação.
+// O texto da IA é montado como DOM (nunca innerHTML); links só para caminhos internos do PRM.
+(() => {
+  "use strict";
+  const root = document.querySelector("[data-intel]");
+  if (!root) return;
+  const $ = s => root.querySelector(s);
+  const API = "/api/v1/intelligence";
+  const csrf = () => root.querySelector("[name=csrf_token]")?.value || "";
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const thread = $("[data-intel-thread]"), scroller = $("[data-intel-scroll]"), input = $("[data-intel-input]"), form = $("[data-intel-form]");
+  const welcome = $("[data-intel-welcome]"), notice = $("[data-intel-notice]"), title = $("[data-intel-title]");
+  let current = null, busy = false, cards = new Map(), config = null;
+
+  async function api(path, options = {}) {
+    const response = await fetch(API + path, {credentials: "same-origin", cache: "no-store", ...options,
+      headers: {"X-CSRF-Token": csrf(), ...(options.body ? {"Content-Type": "application/json"} : {}), ...(options.headers || {})}});
+    if (!response.ok) {
+      let detail = `Erro ${response.status}`;
+      try { const data = await response.json(); detail = typeof data.detail === "string" ? data.detail : detail; } catch (_) { /* corpo não JSON */ }
+      throw new Error(detail);
+    }
+    return response.status === 204 ? null : response.json();
+  }
+  const say = (text, tone) => { notice.hidden = !text; notice.textContent = text || ""; notice.className = "intel-notice" + (tone ? " is-" + tone : ""); };
+  const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+
+  // ---------------------------------------------------------------- Markdown seguro (subconjunto)
+  function inline(text, parent) {
+    const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*)/g;
+    let last = 0, match;
+    while ((match = pattern.exec(text))) {
+      if (match.index > last) parent.append(text.slice(last, match.index));
+      const token = match[0];
+      if (token.startsWith("**")) parent.append(el("strong", null, token.slice(2, -2)));
+      else if (token.startsWith("`")) parent.append(el("code", null, token.slice(1, -1)));
+      else if (token.startsWith("[")) {
+        const label = token.slice(1, token.indexOf("]")), href = token.slice(token.indexOf("(") + 1, -1);
+        if (/^\/(?!\/)[\w\-./?=&%#:~]*$/.test(href)) { const a = el("a", null, label); a.href = href; parent.append(a); }
+        else parent.append(label);
+      } else parent.append(el("em", null, token.slice(1, -1)));
+      last = match.index + token.length;
+    }
+    if (last < text.length) parent.append(text.slice(last));
+    return parent;
+  }
+  function markdown(source) {
+    const box = el("div", "intel-md"), lines = source.replace(/\r/g, "").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      if (line.startsWith("```")) {
+        const code = []; i++;
+        while (i < lines.length && !lines[i].startsWith("```")) code.push(lines[i++]);
+        i++; box.append(el("pre", null, code.join("\n"))); continue;
+      }
+      const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (heading) { box.append(inline(heading[2], el("h4"))); i++; continue; }
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        const cells = row => row.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+        const table = el("table"), head = el("thead"), body = el("tbody"), tr = el("tr");
+        cells(line).forEach(c => tr.append(inline(c, el("th"))));
+        head.append(tr); i += 2;
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+          const r = el("tr"); cells(lines[i]).forEach(c => r.append(inline(c, el("td")))); body.append(r); i++;
+        }
+        table.append(head, body);
+        const wrap = el("div", "intel-table"); wrap.append(table); box.append(wrap); continue;
+      }
+      if (/^\s*([-*•]|\d+[.)])\s+/.test(line)) {
+        const ordered = /^\s*\d+[.)]/.test(line), list = el(ordered ? "ol" : "ul");
+        while (i < lines.length && /^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) {
+          list.append(inline(lines[i].replace(/^\s*([-*•]|\d+[.)])\s+/, ""), el("li"))); i++;
+        }
+        box.append(list); continue;
+      }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|\s*([-*•]|\d+[.)])\s+|\s*\|)/.test(lines[i])) para.push(lines[i++]);
+      if (!para.length) para.push(lines[i++]);
+      const p = el("p"); para.forEach((t, k) => { if (k) p.append(el("br")); inline(t, p); }); box.append(p);
+    }
+    return box;
+  }
+
+  // ---------------------------------------------------------------- cartões de ação
+  const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa"};
+  function card(action) {
+    let node = cards.get(action.id);
+    if (!node) { node = el("div", "intel-card"); cards.set(action.id, node); }
+    node.replaceChildren();
+    node.dataset.status = action.status;
+    const head = el("div", "intel-card-head");
+    head.append(el("span", "intel-card-tool", TOOL_LABELS[action.tool] || action.tool), el("span", "intel-card-status", action.status_label));
+    node.append(head, el("p", "intel-card-summary", action.summary || ""));
+    const link = action.result && action.result.link;
+    if (link && /^\/(?!\/)/.test(link)) { const a = el("a", "intel-card-link", "Abrir no PRM"); a.href = link; node.append(a); }
+    if (action.error) node.append(el("p", "intel-card-error", action.error));
+    if (action.status === "aguardando_confirmacao") {
+      const bar = el("div", "intel-card-actions");
+      const yes = el("button", "intel-btn is-primary", "Confirmar"), no = el("button", "intel-btn", "Cancelar");
+      yes.type = no.type = "button";
+      const decide = async verb => {
+        yes.disabled = no.disabled = true;
+        try { card(await api(`/actions/${action.id}/${verb}`, {method: "POST"})); }
+        catch (error) { node.append(el("p", "intel-card-error", error.message)); yes.disabled = no.disabled = false; }
+      };
+      yes.onclick = () => decide("confirm"); no.onclick = () => decide("reject");
+      bar.append(yes, no); node.append(bar);
+    }
+    return node;
+  }
+
+  // ---------------------------------------------------------------- mensagens
+  function bubble(role) {
+    const li = el("li", "intel-msg is-" + role);
+    const body = el("div", "intel-body"); li.append(body); thread.append(li);
+    welcome.hidden = true;
+    return {li, body};
+  }
+  function renderMessage(m) {
+    if (m.role === "event") { const li = el("li", "intel-event", m.text); thread.append(li); return; }
+    const {li, body} = bubble(m.role);
+    if (m.role === "user") body.textContent = m.text;
+    else {
+      if (m.text) body.append(markdown(m.text));
+      const actions = el("div", "intel-cards"); (m.actions || []).forEach(a => actions.append(card(a)));
+      if (actions.childElementCount) li.append(actions);
+      if (m.error) li.append(el("p", "intel-error", m.error));
+    }
+  }
+
+  async function loadList() {
+    const list = $("[data-intel-list]");
+    try {
+      const data = await api("/conversations");
+      list.replaceChildren();
+      if (!data.items.length) list.append(el("li", "intel-list-empty", "Nenhuma conversa ainda."));
+      data.items.forEach(c => {
+        const li = el("li"), open = el("button", "intel-list-item" + (c.id === current ? " is-active" : ""), c.title);
+        open.type = "button"; open.title = c.title; open.onclick = () => openConversation(c.id);
+        const remove = el("button", "intel-list-remove", "×"); remove.type = "button";
+        remove.setAttribute("aria-label", "Arquivar conversa " + c.title);
+        remove.onclick = async () => {
+          if (!confirm("Arquivar esta conversa? Ela sai da sua lista.")) return;
+          try { await api(`/conversations/${c.id}`, {method: "DELETE"}); if (c.id === current) reset(); loadList(); } catch (e) { say(e.message, "error"); }
+        };
+        li.append(open, remove); list.append(li);
+      });
+    } catch (error) { list.replaceChildren(el("li", "intel-list-empty", error.message)); }
+  }
+  function reset() {
+    current = null; cards = new Map(); thread.replaceChildren(); welcome.hidden = false; title.textContent = "Nova conversa";
+    loadList(); input.focus();
+  }
+  async function openConversation(id) {
+    if (busy) return;
+    try {
+      const data = await api(`/conversations/${id}`);
+      current = id; cards = new Map(); thread.replaceChildren(); title.textContent = data.title;
+      welcome.hidden = !!data.messages.length;
+      data.messages.forEach(renderMessage);
+      root.classList.remove("is-side-open");
+      loadList(); toBottom();
+    } catch (error) { say(error.message, "error"); }
+  }
+
+  // ---------------------------------------------------------------- envio com streaming
+  async function send(text) {
+    if (busy || !text.trim()) return;
+    busy = true; form.classList.add("is-busy"); say("");
+    try {
+      if (!current) { const created = await api("/conversations", {method: "POST"}); current = created.id; }
+      const mine = bubble("user"); mine.body.textContent = text;
+      const answer = bubble("assistant"), status = el("div", "intel-status"), actions = el("div", "intel-cards");
+      status.append(el("span", "intel-dots"), el("span", null, "Pensando…"));
+      answer.li.append(status, actions);
+      let raw = "", pending = false;
+      const paint = () => { pending = false; answer.body.replaceChildren(markdown(raw)); toBottom(); };
+      const response = await fetch(`${API}/conversations/${current}/messages`, {method: "POST", credentials: "same-origin",
+        headers: {"X-CSRF-Token": csrf(), "Content-Type": "application/json", Accept: "text/event-stream"}, body: JSON.stringify({text})});
+      if (!response.ok || !response.body) {
+        let detail = `Erro ${response.status}`; try { detail = (await response.json()).detail || detail; } catch (_) { /* ignora */ }
+        throw new Error(detail);
+      }
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = "";
+      const handle = (kind, data) => {
+        if (kind === "start" && data.title) title.textContent = data.title;
+        else if (kind === "text") { raw += data.delta; if (!pending) { pending = true; requestAnimationFrame(paint); } }
+        else if (kind === "status") status.lastChild.textContent = data.label + "…";
+        else if (kind === "action") { actions.append(card(data.action)); toBottom(); }
+        else if (kind === "error") answer.li.append(el("p", "intel-error", data.message));
+      };
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream: true});
+        let cut;
+        while ((cut = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+          let kind = "message", data = "";
+          block.split("\n").forEach(line => { if (line.startsWith("event: ")) kind = line.slice(7); else if (line.startsWith("data: ")) data += line.slice(6); });
+          try { handle(kind, data ? JSON.parse(data) : {}); } catch (_) { /* bloco inválido é ignorado */ }
+        }
+      }
+      status.remove(); paint();
+      if (!raw && !actions.childElementCount && !answer.li.querySelector(".intel-error")) answer.body.append(el("p", "intel-muted", "Sem resposta."));
+      loadList();
+    } catch (error) {
+      say(error.message, "error");
+    } finally {
+      busy = false; form.classList.remove("is-busy"); input.focus();
+    }
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const text = input.value; input.value = ""; input.style.height = "";
+    send(text);
+  });
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
+  });
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; });
+  $("[data-intel-new]").onclick = () => { if (!busy) reset(); };
+  $("[data-intel-toggle]").onclick = () => root.classList.toggle("is-side-open");
+
+  (async () => {
+    try {
+      config = await api("/config");
+      input.maxLength = config.max_message_chars;
+      const box = $("[data-intel-suggestions]");
+      config.suggestions.forEach(s => {
+        const b = el("button", "intel-chip", s); b.type = "button";
+        b.onclick = () => { if (s.includes("…")) { input.value = s.replace(/…/, ""); input.focus(); } else send(s); };
+        box.append(b);
+      });
+      const mode = $("[data-intel-mode]");
+      mode.hidden = false; mode.textContent = config.confirm_writes ? "Alterações pedem confirmação" : "Alterações simples sem confirmação";
+      if (!config.configured) say("A IA ainda não foi configurada pelo administrador (chave da API ou modelo). As conversas ficam salvas, mas não haverá resposta.", "warn");
+    } catch (error) { say(error.message, "error"); }
+    loadList();
+  })();
+})();

@@ -39,6 +39,7 @@ templates = Jinja2Templates(directory="app/templates")
 NAV_ITEMS = (
     ("Fornecedores", "/fornecedores"),
     ("Dashboard", "/"),
+    ("PRM Intelligence", "/intelligence"),
     ("Catálogos", "/catalogos"),
     ("Digitalização", "/digitalizacao"),
     ("Integrações WooCommerce", "/integracoes-woocommerce"),
@@ -104,7 +105,8 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
         page_context = {
             "title": title,
             "user": auth.user,
-            "nav_items": visible_navigation(auth.user.role, NAV_ITEMS)
+            "nav_items": tuple(item for item in visible_navigation(auth.user.role, NAV_ITEMS)
+                               if item[1] != "/intelligence" or settings.intelligence_enabled)
             + ((("Comparador de catálogos", "/comparador/catalogos"),) if auth.user.role == "vendedor" else ()),
             "companies": companies,
             "active_path": request.url.path,
@@ -415,6 +417,6 @@ def feature_page(page: str, request: Request, settings: AppSettings):
     route_titles["comparador/catalogos"] = "Comparador de catálogos"
     route_titles["administracao/seguranca"] = "Central de Segurança"
     route_titles["meu-perfil/seguranca"] = "Minha segurança"
-    if page not in route_titles:
+    if page not in route_titles or (page == "intelligence" and not settings.intelligence_enabled):
         raise HTTPException(status_code=404, detail="Página não encontrada.")
     return render_shell(request, settings, route_titles[page])

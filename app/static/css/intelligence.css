@@ -1,0 +1,101 @@
+/* PRM Intelligence: interface de conversa. Só tokens do design system (--cc-*): temas claro e escuro. */
+.intel { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1rem; height: calc(100vh - 9rem); min-height: 32rem; }
+:root .intel .intel-side { display: flex; flex-direction: column; gap: .6rem; min-height: 0; padding: .9rem; border: 1px solid var(--cc-line); border-radius: var(--cc-radius, 12px); background: var(--cc-surface); }
+:root .intel .intel-new { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; padding: .6rem .8rem; border: 1px solid var(--cc-primary); border-radius: 8px; background: var(--cc-primary); color: #fff; font-weight: 600; cursor: pointer; }
+:root .intel .intel-new .workspace-icon { width: 1rem; height: 1rem; }
+:root .intel .intel-side-caption { margin: .4rem 0 0; color: var(--cc-ink-3); font-size: .74rem; font-weight: 600; }
+:root .intel .intel-list { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+:root .intel .intel-list li { display: flex; align-items: center; gap: .2rem; }
+:root .intel .intel-list-item { flex: 1; min-width: 0; padding: .5rem .55rem; overflow: hidden; border: 0; border-radius: 7px; background: transparent; color: var(--cc-ink-2); font-size: .84rem; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+:root .intel .intel-list-item:hover { background: var(--cc-surface-2); color: var(--cc-ink); }
+:root .intel .intel-list-item.is-active { background: var(--cc-primary-soft); color: var(--cc-primary); font-weight: 600; }
+:root .intel .intel-list-remove { flex: none; width: 1.6rem; height: 1.6rem; border: 0; border-radius: 6px; background: transparent; color: var(--cc-ink-3); cursor: pointer; opacity: 0; }
+:root .intel .intel-list li:hover .intel-list-remove, :root .intel .intel-list-remove:focus-visible { opacity: 1; }
+:root .intel .intel-list-remove:hover { background: var(--cc-alert-soft); color: var(--cc-alert); }
+:root .intel .intel-list-empty { padding: .5rem; color: var(--cc-ink-3); font-size: .82rem; }
+:root .intel .intel-side-note { margin: 0; color: var(--cc-ink-3); font-size: .72rem; }
+
+:root .intel .intel-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--cc-line); border-radius: var(--cc-radius, 12px); background: var(--cc-surface); overflow: hidden; }
+:root .intel .intel-bar { display: flex; align-items: center; gap: .6rem; padding: .75rem 1.1rem; border-bottom: 1px solid var(--cc-line); }
+:root .intel .intel-bar h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; color: var(--cc-ink); font-size: .98rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+:root .intel .intel-toggle { display: none; padding: .35rem; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink-2); }
+:root .intel .intel-mode { padding: .2rem .55rem; border-radius: 999px; background: var(--cc-surface-2); color: var(--cc-ink-3); font-size: .72rem; white-space: nowrap; }
+:root .intel .intel-notice { margin: .6rem 1.1rem 0; padding: .55rem .75rem; border-radius: 8px; background: var(--cc-surface-2); color: var(--cc-ink-2); font-size: .82rem; }
+:root .intel .intel-notice.is-error { background: var(--cc-alert-soft); color: var(--cc-alert); }
+:root .intel .intel-notice.is-warn { background: var(--cc-warn-soft); color: var(--cc-warn); }
+
+:root .intel .intel-scroll { flex: 1; min-height: 0; padding: 1.25rem 1.1rem; overflow-y: auto; }
+:root .intel .intel-welcome { display: grid; justify-items: center; gap: .6rem; max-width: 40rem; margin: 2.5rem auto; text-align: center; }
+:root .intel .intel-welcome[hidden] { display: none; }
+:root .intel .intel-welcome-icon { display: grid; place-items: center; width: 3rem; height: 3rem; border-radius: 50%; background: var(--cc-primary-soft); color: var(--cc-primary); }
+:root .intel .intel-welcome-icon .workspace-icon { width: 1.5rem; height: 1.5rem; }
+:root .intel .intel-welcome h3 { margin: 0; color: var(--cc-ink); font-size: 1.25rem; }
+:root .intel .intel-welcome p { margin: 0; color: var(--cc-ink-2); font-size: .9rem; line-height: 1.5; }
+:root .intel .intel-suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .6rem; }
+:root .intel .intel-chip { padding: .5rem .8rem; border: 1px solid var(--cc-line); border-radius: 999px; background: var(--cc-surface); color: var(--cc-ink-2); font-size: .82rem; cursor: pointer; }
+:root .intel .intel-chip:hover { border-color: var(--cc-primary); color: var(--cc-primary); }
+
+:root .intel .intel-thread { display: grid; gap: 1rem; max-width: 52rem; margin: 0 auto; padding: 0; list-style: none; }
+:root .intel .intel-msg { display: grid; gap: .5rem; min-width: 0; }
+:root .intel .intel-msg.is-user { justify-items: end; }
+:root .intel .intel-msg.is-user .intel-body { max-width: 80%; padding: .65rem .9rem; border-radius: 14px 14px 4px 14px; background: var(--cc-primary); color: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
+:root .intel .intel-msg.is-assistant .intel-body { min-width: 0; color: var(--cc-ink); font-size: .92rem; line-height: 1.55; }
+:root .intel .intel-event { justify-self: center; max-width: 90%; padding: .35rem .75rem; border-radius: 999px; background: var(--cc-surface-2); color: var(--cc-ink-3); font-size: .76rem; text-align: center; }
+:root .intel .intel-md > * { margin: 0 0 .6rem; }
+:root .intel .intel-md > :last-child { margin-bottom: 0; }
+:root .intel .intel-md h4 { color: var(--cc-ink); font-size: .95rem; }
+:root .intel .intel-md ul, :root .intel .intel-md ol { padding-left: 1.3rem; }
+:root .intel .intel-md li + li { margin-top: .2rem; }
+:root .intel .intel-md a { color: var(--cc-primary); font-weight: 600; }
+:root .intel .intel-md code { padding: .05rem .3rem; border-radius: 4px; background: var(--cc-surface-2); font-size: .85em; }
+:root .intel .intel-md pre { padding: .7rem; overflow-x: auto; border-radius: 8px; background: var(--cc-surface-2); font-size: .82rem; }
+:root .intel .intel-table { max-width: 100%; overflow-x: auto; border: 1px solid var(--cc-line); border-radius: 8px; }
+:root .intel .intel-table table { width: 100%; border-collapse: collapse; font-size: .84rem; }
+:root .intel .intel-table th, :root .intel .intel-table td { padding: .45rem .65rem; border-bottom: 1px solid var(--cc-line); text-align: left; vertical-align: top; }
+:root .intel .intel-table th { background: var(--cc-surface-2); color: var(--cc-ink-2); font-weight: 600; white-space: nowrap; }
+:root .intel .intel-table tr:last-child td { border-bottom: 0; }
+
+:root .intel .intel-status { display: inline-flex; align-items: center; gap: .5rem; color: var(--cc-ink-3); font-size: .8rem; }
+:root .intel .intel-dots { width: .55rem; height: .55rem; border-radius: 50%; background: var(--cc-primary); animation: intel-pulse 1s ease-in-out infinite; }
+@keyframes intel-pulse { 50% { opacity: .3; transform: scale(.7); } }
+@media (prefers-reduced-motion: reduce) { .intel-dots { animation: none; } }
+:root .intel .intel-error { margin: 0; padding: .5rem .7rem; border-radius: 8px; background: var(--cc-alert-soft); color: var(--cc-alert); font-size: .84rem; }
+:root .intel .intel-muted { color: var(--cc-ink-3); }
+
+:root .intel .intel-cards { display: grid; gap: .5rem; }
+:root .intel .intel-cards:empty { display: none; }
+:root .intel .intel-card { display: grid; gap: .4rem; padding: .75rem .9rem; border: 1px solid var(--cc-line); border-left: 3px solid var(--cc-ink-3); border-radius: 8px; background: var(--cc-surface-2); }
+:root .intel .intel-card[data-status="aguardando_confirmacao"] { border-left-color: var(--cc-warn); }
+:root .intel .intel-card[data-status="confirmada"], :root .intel .intel-card[data-status="executada"] { border-left-color: var(--cc-ok); }
+:root .intel .intel-card[data-status="falhou"], :root .intel .intel-card[data-status="expirada"] { border-left-color: var(--cc-alert); }
+:root .intel .intel-card-head { display: flex; justify-content: space-between; gap: .75rem; font-size: .76rem; }
+:root .intel .intel-card-tool { color: var(--cc-ink-2); font-weight: 650; }
+:root .intel .intel-card-status { color: var(--cc-ink-3); }
+:root .intel .intel-card[data-status="aguardando_confirmacao"] .intel-card-status { color: var(--cc-warn); font-weight: 600; }
+:root .intel .intel-card[data-status="confirmada"] .intel-card-status, :root .intel .intel-card[data-status="executada"] .intel-card-status { color: var(--cc-ok); font-weight: 600; }
+:root .intel .intel-card-summary { margin: 0; color: var(--cc-ink); font-size: .88rem; }
+:root .intel .intel-card-link { color: var(--cc-primary); font-size: .8rem; font-weight: 600; }
+:root .intel .intel-card-error { margin: 0; color: var(--cc-alert); font-size: .8rem; }
+:root .intel .intel-card-actions { display: flex; gap: .5rem; }
+:root .intel .intel-btn { padding: .4rem .9rem; border: 1px solid var(--cc-line-strong); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font-size: .82rem; font-weight: 600; cursor: pointer; }
+:root .intel .intel-btn.is-primary { border-color: var(--cc-primary); background: var(--cc-primary); color: #fff; }
+:root .intel .intel-btn:disabled { opacity: .55; cursor: progress; }
+
+:root .intel .intel-composer { display: flex; align-items: flex-end; gap: .5rem; margin: 0 1.1rem; padding: .5rem .5rem .5rem .85rem; border: 1px solid var(--cc-line-strong); border-radius: 12px; background: var(--cc-surface); }
+:root .intel .intel-composer:focus-within { border-color: var(--cc-primary); box-shadow: 0 0 0 3px var(--cc-primary-soft); }
+:root .intel .intel-composer textarea { flex: 1; min-height: 1.6rem; max-height: 13.75rem; padding: .3rem 0; border: 0; outline: 0; background: transparent; color: var(--cc-ink); font: inherit; font-size: .92rem; resize: none; }
+:root .intel .intel-send { display: grid; flex: none; place-items: center; width: 2.3rem; height: 2.3rem; border: 0; border-radius: 9px; background: var(--cc-primary); color: #fff; cursor: pointer; }
+:root .intel .intel-send .workspace-icon { width: 1.1rem; height: 1.1rem; }
+:root .intel .intel-composer.is-busy .intel-send { opacity: .5; cursor: progress; }
+:root .intel .intel-foot { margin: .4rem 1.1rem .7rem; color: var(--cc-ink-3); font-size: .7rem; text-align: center; }
+
+@media (max-width: 900px) {
+.intel { grid-template-columns: minmax(0, 1fr); height: calc(100vh - 7.5rem); }
+:root .intel .intel-side { position: fixed; inset: 4rem auto 1rem 1rem; z-index: 30; width: min(18rem, calc(100vw - 2rem)); box-shadow: var(--cc-shadow, 0 8px 24px rgba(0,0,0,.2)); transform: translateX(-120%); transition: transform .2s; }
+:root .intel.is-side-open .intel-side { transform: none; }
+:root .intel .intel-toggle { display: inline-grid; }
+:root .intel .intel-msg.is-user .intel-body { max-width: 92%; }
+:root .intel .intel-mode { display: none; }
+}
+/* O campo do composer não leva a borda/anel de foco dos campos de formulário do PRM: o anel é do composer. */
+html:root .intel .intel-composer textarea, html:root .intel .intel-composer textarea:focus { border: 0; outline: 0; box-shadow: none; background: transparent; min-height: 1.6rem; padding: .3rem 0; }

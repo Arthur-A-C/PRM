@@ -8,7 +8,7 @@ MANAGERS = frozenset({"desenvolvedor", "gestor"})
 SELLER_PAGES = frozenset({"/catalogos", "/comparacao-atual", "/comparacao-direta",
                          "/cards", "/reunioes", "/planner", "/alertas", "/fornecedores", "/radar-produtos",
                          "/comparador/catalogos", "/concorrentes", "/exportacoes",
-                         "/meu-perfil/seguranca"})
+                         "/meu-perfil/seguranca", "/intelligence"})
 
 
 def require_management(user):
@@ -23,7 +23,7 @@ def api_allowed(role, path):
         return False
     return bool(re.fullmatch(
         r"/api/v1/(?:auth/(?:me|logout)|filters/options|products(?:/[\w-]+)?|"
-        r"comparisons(?:/[\w-]+)?|planner(?:/.*)?|fornecedores(?:/.*)?|radar(?:/.*)?|comparador-catalogos(?:/.*)?|comercial(?:/.*)?|exportacoes(?:/.*)?|"
+        r"comparisons(?:/[\w-]+)?|planner(?:/.*)?|fornecedores(?:/.*)?|radar(?:/.*)?|comparador-catalogos(?:/.*)?|comercial(?:/.*)?|exportacoes(?:/.*)?|intelligence(?:/.*)?|"
         r"seguranca/(?!admin(?:/|$))[\w/-]+)", path.rstrip("/")))
 
 

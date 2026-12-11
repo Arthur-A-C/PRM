@@ -1,0 +1,35 @@
+{# PRM Intelligence: interface única de conversa (intelligence.js). Toda a operação acontece aqui; as ações que
+   alteram dados aparecem como cartões com Confirmar/Cancelar. Nenhuma chave de API chega ao navegador. #}
+{% import '_workspace_icons.html' as ui %}
+<div class="intel" data-intel>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <aside class="intel-side" aria-label="Conversas">
+    <button type="button" class="intel-new" data-intel-new>{{ ui.icon('plus') }}<span>Nova conversa</span></button>
+    <p class="intel-side-caption">Suas conversas</p>
+    <ul class="intel-list" data-intel-list aria-live="polite"><li class="intel-list-empty">Carregando…</li></ul>
+    <p class="intel-side-note">Só você vê as suas conversas.</p>
+  </aside>
+  <section class="intel-main" aria-label="Conversa">
+    <header class="intel-bar">
+      <button type="button" class="intel-toggle" data-intel-toggle aria-label="Mostrar conversas">{{ ui.icon('list') }}</button>
+      <h2 data-intel-title>Nova conversa</h2>
+      <span class="intel-mode" data-intel-mode hidden></span>
+    </header>
+    <div class="intel-notice" data-intel-notice role="status" hidden></div>
+    <div class="intel-scroll" data-intel-scroll>
+      <div class="intel-welcome" data-intel-welcome>
+        <span class="intel-welcome-icon" aria-hidden="true">{{ ui.icon('sparkle') }}</span>
+        <h3>Olá, {{ (user.name or '').split(' ')[0] }}. Como posso ajudar?</h3>
+        <p>Consulto e altero fornecedores, registro interações, crio e consulto tarefas do Planner e levanto atividades — sempre com as suas permissões. Alterações só acontecem depois que você confirmar.</p>
+        <div class="intel-suggestions" data-intel-suggestions></div>
+      </div>
+      <ol class="intel-thread" data-intel-thread aria-live="polite"></ol>
+    </div>
+    <form class="intel-composer" data-intel-form>
+      <label class="sr-only" for="intel-input">Mensagem para o PRM Intelligence</label>
+      <textarea id="intel-input" data-intel-input rows="1" maxlength="8000" placeholder="Pergunte ou peça uma ação. Ex.: muda o score da … para quente" autocomplete="off"></textarea>
+      <button type="submit" class="intel-send" data-intel-send aria-label="Enviar">{{ ui.icon('arrow') }}</button>
+    </form>
+    <p class="intel-foot">Respostas geradas por IA a partir dos registros do PRM. Confira os links antes de decidir.</p>
+  </section>
+</div>
