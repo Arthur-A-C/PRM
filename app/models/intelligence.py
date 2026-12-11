@@ -56,4 +56,71 @@ class IntelligenceAction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-INTELLIGENCE_MODELS = (IntelligenceConversation, IntelligenceMessage, IntelligenceAction)
+
+class IntelligenceFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Arquivo enviado no chat. O conteúdo fica em disco (PRM_INTELLIGENCE_STORAGE_DIR); aqui ficam os metadados e o
+    texto extraído (planilhas, documentos, PDF) usado na conversa."""
+    __tablename__ = "intelligence_files"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("intelligence_conversations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intelligence_messages.id"), nullable=True)
+    name: Mapped[str] = mapped_column(String(200))
+    media_type: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(20))
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    extracted_text: Mapped[str] = mapped_column(Text, default="")
+
+
+class IntelligenceExternalAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Conta externa ligada por um funcionário (hoje: Microsoft). Tokens cifrados com AES-GCM, vinculados ao usuário
+    (dado associado = id do usuário): o token de uma pessoa não decifra na linha de outra."""
+    __tablename__ = "intelligence_external_accounts"
+    __table_args__ = (Index("uq_intelligence_external_accounts_user_provider", "user_id", "provider", unique=True),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(30))
+    account_email: Mapped[str] = mapped_column(String(320), default="")
+    account_name: Mapped[str] = mapped_column(String(200), default="")
+    account_kind: Mapped[str] = mapped_column(String(20), default="")  # pessoal | corporativa
+    scopes: Mapped[str] = mapped_column(Text, default="")
+    token_key_id: Mapped[str] = mapped_column(String(32), default="")
+    token_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
+
+class IntelligenceServiceToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Token de automação (n8n). Age sempre como um funcionário real (``user_id``), com as permissões dele e
+    apenas nos escopos listados. Só o hash fica no banco."""
+    __tablename__ = "intelligence_service_tokens"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    scopes: Mapped[str] = mapped_column(Text, default="")
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IntelligenceAutomationRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Cada chamada de automação: quem (token/funcionário), o quê, resultado. A chave de idempotência evita repetir
+    a mesma entrega (por exemplo, o mesmo resumo diário duas vezes)."""
+    __tablename__ = "intelligence_automation_runs"
+    __table_args__ = (Index("uq_intelligence_automation_runs_token_key", "token_id", "idempotency_key", unique=True),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    token_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("intelligence_service_tokens.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    endpoint: Mapped[str] = mapped_column(String(80))
+    idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(20))
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+INTELLIGENCE_MODELS = (IntelligenceConversation, IntelligenceMessage, IntelligenceAction, IntelligenceFile,
+                       IntelligenceExternalAccount, IntelligenceServiceToken, IntelligenceAutomationRun)

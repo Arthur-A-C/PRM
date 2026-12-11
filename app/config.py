@@ -190,9 +190,14 @@ class Settings(BaseSettings):
     intelligence_provider: str = "anthropic"
     intelligence_api_key: SecretStr = Field(default=SecretStr(""), repr=False)
     intelligence_allow_shared_key: bool = False  # true = sem chave própria, usa ANTHROPIC_API_KEY
-    intelligence_model: str = "claude-opus-5-5"
+    # Modelo inicial de testes: Claude Haiku 5.5 (o mais barato). Trocar por claude-sonnet-5-5 / claude-opus-5-5 só aqui.
+    intelligence_model: str = "claude-haiku-5-5"
     intelligence_effort: str = "medium"
-    intelligence_fallbacks: bool = True  # fallback do servidor quando o modelo recusa (refusal)
+    # Fallback do servidor quando o modelo recusa por segurança: desligado (nunca troca para um modelo mais caro).
+    intelligence_fallbacks: bool = False
+    # Preços em US$ por milhão de tokens, para a estimativa de custo. JSON opcional que substitui a tabela interna,
+    # ex.: {"claude-haiku-5-5": {"input": 0.1, "output": 0.5}}.
+    intelligence_prices_json: str = ""
     intelligence_timeout_seconds: int = Field(default=120, ge=10, le=600)
     intelligence_max_retries: int = Field(default=2, ge=0, le=5)
     intelligence_max_output_tokens: int = Field(default=16000, ge=1024, le=64000)
@@ -209,6 +214,21 @@ class Settings(BaseSettings):
     # Contatos de fornecedores (e-mail/telefone) não vão para o provedor externo, a menos que liberado.
     intelligence_share_contact_details: bool = False
     intelligence_retention_days: int = Field(default=180, ge=7, le=3650)
+    # Anexos do chat (imagens, PDF, planilhas, documentos). Guardados fora do banco, apagados pela retenção.
+    intelligence_storage_dir: str = "data/intelligence"
+    intelligence_max_file_mb: int = Field(default=10, ge=1, le=50)
+    intelligence_max_files_per_message: int = Field(default=5, ge=1, le=10)
+    intelligence_file_text_chars: int = Field(default=60000, ge=2000, le=400000)
+    # Microsoft Graph (permissões delegadas, cada funcionário conecta a própria conta). Ver docs/PRM_INTELLIGENCE.md.
+    intelligence_ms_client_id: str = ""
+    intelligence_ms_client_secret: SecretStr = Field(default=SecretStr(""), repr=False)
+    intelligence_ms_tenant: str = "common"
+    intelligence_ms_redirect_uri: str = ""
+    intelligence_ms_scopes: str = "User.Read offline_access Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite"
+    # Chave AES-256 (base64, 32 bytes) que cifra os tokens Microsoft. Sem ela, a conexão Microsoft fica indisponível.
+    intelligence_token_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    # Endpoints de automação (n8n). Desligados por padrão; cada token age como um funcionário real.
+    intelligence_automation_enabled: bool = False
 
     @model_validator(mode="after")
     def _secure_cookie_in_production(self):
