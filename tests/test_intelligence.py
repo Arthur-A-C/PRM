@@ -354,11 +354,11 @@ def test_history_is_text_only_and_marks_system_records(world):
     w.state.provider = FakeProvider([TurnResult("ok", [], "end_turn")])
     w.client.post(f"/api/v1/intelligence/conversations/{conversation}/messages", headers=H, json={"text": "e agora?"})
     history = w.state.provider.log["opened"][0]["history"]
-    # pergunta anterior, resposta, registro da confirmação e a pergunta atual (com o contexto do funcionário)
-    assert [h["role"] for h in history] == ["user", "assistant", "user", "user"]
-    assert history[0]["content"] == "score" and history[1]["content"] == "Confirme no cartão."
-    assert history[2]["content"].startswith("[Registro automático do PRM") and "executada no PRM" in history[2]["content"]
-    assert history[3]["content"][1]["text"] == "e agora?"
+    # pergunta anterior; resposta + registro da confirmação (no papel da IA, nunca grudado no pedido seguinte); pergunta atual
+    assert [h["role"] for h in history] == ["user", "assistant", "user"]
+    assert history[0]["content"] == "score" and history[1]["content"].startswith("Confirme no cartão.")
+    assert "[Registro automático do PRM" in history[1]["content"] and "executada no PRM" in history[1]["content"]
+    assert history[2]["content"][-1]["text"] == "e agora?"
 
 
 def test_migration_matches_models(world):

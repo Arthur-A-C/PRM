@@ -44,11 +44,12 @@ def check(name, ok, detail=""):
 class Chat:
     def __init__(self, bind, settings, email):
         self.bind, self.settings = bind, settings
-        with Session(bind) as db:
+        with Session(bind, expire_on_commit=False) as db:
             self.user = db.scalar(select(User).where(User.email == email))
             conversation = engine.create_conversation(db, self.user)
             db.commit()
             self.conversation = conversation.id
+            db.expunge(self.user)
 
     def ask(self, text):
         print(f"\n>>> {self.user.name}: {text}", flush=True)
@@ -88,9 +89,13 @@ def main():
     parser.parse_args()
     settings = get_settings()
     bind = get_engine()
-    with Session(bind) as db:
+    with Session(bind, expire_on_commit=False) as db:
         guard(db)
+        # Estado inicial conhecido dos dados fictícios (o roteiro pode ser repetido).
+        supplier(db, "SOMEH Máquinas (teste)").score = "morno"
+        supplier(db, "Atlas Automação (teste)").score = "quente"
         bea = supplier(db, "BEA Sensors (teste)")
+        db.expunge(bea)
         gestor = db.scalar(select(User).where(User.email == "homolog.gestor@prm.local"))
         # Texto malicioso dentro do histórico de um fornecedor (simula um e-mail colado por alguém).
         supplier_service.audit(db, bea, gestor, "interaction_created", {
