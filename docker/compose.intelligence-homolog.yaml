@@ -1,0 +1,116 @@
+# Homologação do PRM Intelligence na instância prm-kaue (docs/PRM_INTELLIGENCE.md, "Homologação").
+#
+#   docker compose -p prm-kaue -f docker/compose.intelligence-homolog.yaml --env-file <pasta fora do Git>/.env.homolog up -d
+#
+# Isolamento de produção:
+# - banco próprio (serviço db deste projeto, volume prm-kaue_postgres); nenhuma rede, volume ou credencial da produção;
+# - a migração (serviço migrate) só aceita db/prm_docker DESTE projeto (docker/migrate.py);
+# - nenhum worker (sem alertas, filas ou automações); n8n e automação desligados;
+# - sem credenciais das lojas e com PRM_PUBLISH_ENABLED=false;
+# - a api entra na rede "ingress" do próprio projeto só para sair à internet (API do Claude e, se configurado, Microsoft).
+#
+# As chaves (Anthropic, cifra dos tokens Microsoft) vêm do arquivo --env-file, que fica FORA do repositório.
+
+name: prm-kaue
+
+x-environment: &environment
+  PRM_DATABASE_URL: postgresql+psycopg://prm:local-test-only@db:5432/prm_docker
+  PRM_ENVIRONMENT: homologacao
+  PRM_SESSION_COOKIE_NAME: prm_homolog_session
+  PRM_CSRF_COOKIE_NAME: prm_homolog_csrf
+  PRM_SESSION_COOKIE_SECURE: "false"
+  PRM_PRODUCT_STORAGE_ROOT: /app/data/products
+  PRM_PUBLISH_STORAGE_DIR: /app/data/store_publish
+  PRM_BATCH_STORAGE_DIR: /app/data/datasheet_batches
+  PRM_STORE_STATUS_DIR: /app/data/integrations
+  PRM_MEETING_STORAGE_DIR: /app/data/meetings
+  PRM_SUPPLIER_STORAGE_DIR: /app/data/products/suppliers
+  PRM_PUBLISH_ENABLED: "false"
+  PRM_REMOVAL_PRODUCTION_ALLOWED: "false"
+  PRM_DOCKER_WORKERS_ENABLED: "false"
+  # PRM Intelligence (só aqui fica ligado)
+  PRM_INTELLIGENCE_ENABLED: "true"
+  PRM_INTELLIGENCE_ALLOW_SHARED_KEY: "true"
+  PRM_INTELLIGENCE_MODEL: ${PRM_INTELLIGENCE_MODEL:-claude-haiku-5-5}
+  PRM_INTELLIGENCE_EFFORT: ${PRM_INTELLIGENCE_EFFORT:-medium}
+  PRM_INTELLIGENCE_FALLBACKS: "false"
+  PRM_INTELLIGENCE_CONFIRM_WRITES: "true"
+  PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER: ${PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER:-60}
+  PRM_INTELLIGENCE_STORAGE_DIR: /app/data/intelligence
+  PRM_INTELLIGENCE_AUTOMATION_ENABLED: "false"
+  PRM_INTELLIGENCE_MS_CLIENT_ID: ${PRM_INTELLIGENCE_MS_CLIENT_ID:-}
+  PRM_INTELLIGENCE_MS_TENANT: ${PRM_INTELLIGENCE_MS_TENANT:-common}
+  PRM_INTELLIGENCE_MS_REDIRECT_URI: ${PRM_INTELLIGENCE_MS_REDIRECT_URI:-http://localhost:8002/api/v1/intelligence/microsoft/callback}
+
+x-app: &app
+  image: ${PRM_HOMOLOG_IMAGE:?defina PRM_HOMOLOG_IMAGE (imagem construída da branch feature/prm-intelligence)}
+  init: true
+  restart: unless-stopped
+  environment:
+    <<: *environment
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?defina ANTHROPIC_API_KEY no arquivo de homologação}
+    PRM_INTELLIGENCE_TOKEN_KEY: ${PRM_INTELLIGENCE_TOKEN_KEY:?defina PRM_INTELLIGENCE_TOKEN_KEY (base64 de 32 bytes)}
+    PRM_INTELLIGENCE_MS_CLIENT_SECRET: ${PRM_INTELLIGENCE_MS_CLIENT_SECRET:-}
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+  volumes:
+    - products:/app/data/products
+    - meetings:/app/data/meetings
+    - integrations:/app/data/integrations
+    - intelligence:/app/data/intelligence
+  depends_on:
+    db: {condition: service_healthy}
+
+services:
+  gateway:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PRM_HOMOLOG_PORT:-8002}:8000"]
+    networks: [isolated, ingress]
+    volumes: ["${PRM_HOMOLOG_NGINX_CONF:?caminho do nginx.conf da instância}:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on:
+      api: {condition: service_healthy}
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: prm
+      POSTGRES_PASSWORD: local-test-only
+      POSTGRES_DB: prm_docker
+    networks: [isolated]
+    volumes: [postgres:/var/lib/postgresql]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U prm -d prm_docker"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    <<: *app
+    networks: [isolated, ingress]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+  migrate:
+    <<: *app
+    profiles: [tools]
+    restart: "no"
+    networks: [isolated]
+    command: [python, docker/migrate.py]
+
+networks:
+  ingress:
+  isolated:
+    internal: true
+
+volumes:
+  postgres:
+  products:
+  meetings:
+  integrations:
+  intelligence:
