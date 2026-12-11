@@ -549,3 +549,17 @@ def test_n8n_workflows_are_versioned_inactive_and_without_secrets():
         assert "prmia_" not in text and "Bearer " not in text and "sk-ant" not in text, path.name
         assert all("/api/v1/intelligence-automation/" in n["parameters"].get("url", "/api/v1/intelligence-automation/")
                    for n in flow["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"), path.name
+
+
+def test_zip_bomb_and_malicious_graph_ids_are_refused(world, monkeypatch):
+    from app.services.intelligence import files as file_store
+    from app.services.intelligence.tools import ToolError
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", "a" * (90 * 1024 * 1024))  # ~90 MB que viram ~90 KB compactados
+    with pytest.raises(file_store.FileRejected, match="grande demais"):
+        file_store._detect("bomba.docx", buffer.getvalue())
+    for bad in ("../../me/drive/root", "abc/../../users", "id?$select=x", "short"):
+        with pytest.raises(ToolError):
+            microsoft._gid(bad)
+    assert microsoft._gid("AAMkAGI2T" + "x" * 20 + "==") .endswith("%3D%3D")

@@ -21,8 +21,27 @@ IMAGE_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg",
 TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json"}
 
 
+# Arquivos compactados (XLSX/DOCX): limites contra "bomba de descompressão".
+ZIP_MAX_TOTAL = 80 * 1024 * 1024
+ZIP_MAX_ENTRIES = 2000
+ZIP_MAX_RATIO = 120
+
+
 class FileRejected(Exception):
     pass
+
+
+def _safe_zip(data: bytes) -> zipfile.ZipFile:
+    """Abre o ZIP só depois de conferir o tamanho descompactado total, a quantidade de entradas e a taxa de compressão."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise FileRejected("Arquivo compactado inválido.") from exc
+    infos = archive.infolist()
+    total = sum(i.file_size for i in infos)
+    if len(infos) > ZIP_MAX_ENTRIES or total > ZIP_MAX_TOTAL or total > max(len(data), 1) * ZIP_MAX_RATIO:
+        raise FileRejected("Arquivo compactado grande demais quando aberto; divida ou simplifique o arquivo.")
+    return archive
 
 
 def _detect(name: str, data: bytes):
@@ -36,10 +55,7 @@ def _detect(name: str, data: bytes):
     if data.startswith(b"%PDF-"):
         return "pdf", "application/pdf"
     if data.startswith(b"PK\x03\x04"):
-        try:
-            names = set(zipfile.ZipFile(io.BytesIO(data)).namelist())
-        except zipfile.BadZipFile as exc:
-            raise FileRejected("Arquivo compactado inválido.") from exc
+        names = set(_safe_zip(data).namelist())
         if "xl/workbook.xml" in names and suffix == ".xlsx":
             return "sheet", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if "word/document.xml" in names and suffix == ".docx":
@@ -84,6 +100,7 @@ def _extract(kind, media, data: bytes, limit: int) -> str:
             raise FileRejected("Não foi possível ler este PDF.") from exc
     if kind == "sheet" and media.endswith("sheet"):
         import openpyxl
+        _safe_zip(data)  # recusa antes de o openpyxl descompactar
         try:
             book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         except Exception as exc:
@@ -113,7 +130,8 @@ def _extract(kind, media, data: bytes, limit: int) -> str:
             return text[:limit]
     if kind == "document":
         try:
-            xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8", "replace")
+            with _safe_zip(data).open("word/document.xml") as entry:
+                xml = entry.read(ZIP_MAX_TOTAL).decode("utf-8", "replace")
         except (KeyError, zipfile.BadZipFile) as exc:
             raise FileRejected("Não foi possível ler este documento.") from exc
         xml = re.sub(r"</w:p>", "\n", xml)

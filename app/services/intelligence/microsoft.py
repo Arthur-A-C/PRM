@@ -26,7 +26,7 @@ import uuid
 from datetime import date as Day, datetime, time as Time, timedelta, timezone
 from html import unescape
 from typing import Literal
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from pydantic import Field
 from sqlalchemy import select
@@ -284,7 +284,14 @@ def _event(e):
             "teams": ((e.get("onlineMeeting") or {}).get("joinUrl")) or None, "link": e.get("webLink")}
 
 
-EMAIL = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=320)
+GRAPH_ID = re.compile(r"^[A-Za-z0-9_=+\-]{10,400}$")
+
+
+def _gid(value: str) -> str:
+    """Id do Graph validado (base64url) e codificado para entrar no caminho da URL; nada de '/', '?', '..' ou espaços."""
+    if not GRAPH_ID.fullmatch(value or ""):
+        raise ToolError("Identificador do Microsoft 365 inválido.")
+    return quote(value, safe="")
 
 
 # ------------------------------------------------------------------------------------------------ e-mail
@@ -319,7 +326,7 @@ class MailRef(Args):
 
 
 def read_mail(ctx, args):
-    m = graph(ctx, "GET", f"/me/messages/{args.email_id}",
+    m = graph(ctx, "GET", f"/me/messages/{_gid(args.email_id)}",
               params={"$select": "id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview,body,webLink"})
     return _message(m, full=True)
 
@@ -330,7 +337,8 @@ class ThreadArgs(Args):
 
 
 def read_thread(ctx, args):
-    data = graph(ctx, "GET", "/me/messages", params={"$filter": f"conversationId eq '{args.conversa_id.replace(chr(39), '')}'", "$top": args.limite,
+    _gid(args.conversa_id)
+    data = graph(ctx, "GET", "/me/messages", params={"$filter": f"conversationId eq '{args.conversa_id}'", "$top": args.limite,
                                                      "$select": "id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview,body,webLink"})
     messages = sorted(data.get("value", []), key=lambda m: m.get("receivedDateTime") or "")
     return {"mensagens": [_message(m, full=True) for m in messages]}
@@ -369,12 +377,12 @@ class ReplyArgs(MailRef):
 
 
 def _reply_preview(ctx, args):
-    m = graph(ctx, "GET", f"/me/messages/{args.email_id}", params={"$select": "subject,from"})
+    m = graph(ctx, "GET", f"/me/messages/{_gid(args.email_id)}", params={"$select": "subject,from"})
     return f"Responder{' a todos' if args.responder_todos else ''} o e-mail “{m.get('subject')}” de {_addr(m.get('from'))}:\n\n{args.corpo}"
 
 
 def reply_mail(ctx, args):
-    graph(ctx, "POST", f"/me/messages/{args.email_id}/{'replyAll' if args.responder_todos else 'reply'}", body={"comment": args.corpo})
+    graph(ctx, "POST", f"/me/messages/{_gid(args.email_id)}/{'replyAll' if args.responder_todos else 'reply'}", body={"comment": args.corpo})
     return {"respondido": True, "responder_todos": args.responder_todos}
 
 
@@ -470,7 +478,7 @@ def _event_changes(args):
 
 def _update_event_preview(ctx, args):
     body = _event_changes(args)
-    current = graph(ctx, "GET", f"/me/events/{args.evento_id}", params={"$select": "subject,start,attendees"})
+    current = graph(ctx, "GET", f"/me/events/{_gid(args.evento_id)}", params={"$select": "subject,start,attendees"})
     parts = [k for k in ("assunto" if "subject" in body else "", "horário" if "start" in body else "", "local" if "location" in body else "",
                          "descrição" if "body" in body else "") if k]
     guests = len(current.get("attendees") or [])
@@ -478,7 +486,7 @@ def _update_event_preview(ctx, args):
 
 
 def update_event(ctx, args):
-    event = graph(ctx, "PATCH", f"/me/events/{args.evento_id}", body=_event_changes(args))
+    event = graph(ctx, "PATCH", f"/me/events/{_gid(args.evento_id)}", body=_event_changes(args))
     return _event(event)
 
 
