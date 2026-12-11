@@ -274,6 +274,11 @@ PRM Intelligence); nenhuma falha nova:
 
 Nenhuma delas foi alterada (fora do escopo do PRM Intelligence).
 
+Atenção a um teste instável preexistente: `test_supplier_followups::test_waiting_reply_creates_single_followup_and_reply_completes`
+calcula `NOW` quando o arquivo é importado e registra um "retorno" 14 minutos antes desse instante; se a suíte completa
+levar mais de ~14 minutos até chegar nele, ele falha (passa isolado e passou na última execução completa: 14 falhas,
+1.434 aprovados).
+
 ## 10. Variáveis (resumo)
 
 Padrões em `app/config.py`, exemplo em `.env.example`, repasse ao serviço `api` em `compose.yaml`.
