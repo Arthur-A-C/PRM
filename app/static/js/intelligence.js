@@ -32,13 +32,13 @@
     while ((match = pattern.exec(text))) {
       if (match.index > last) parent.append(text.slice(last, match.index));
       const token = match[0];
-      if (token.startsWith("**")) parent.append(el("strong", null, token.slice(2, -2)));
+      if (token.startsWith("**")) parent.append(inline(token.slice(2, -2), el("strong")));
       else if (token.startsWith("`")) parent.append(el("code", null, token.slice(1, -1)));
       else if (token.startsWith("[")) {
         const label = token.slice(1, token.indexOf("]")), href = token.slice(token.indexOf("(") + 1, -1);
         if (/^\/(?!\/)[\w\-./?=&%#:~]*$/.test(href)) { const a = el("a", null, label); a.href = href; parent.append(a); }
         else parent.append(label);
-      } else parent.append(el("em", null, token.slice(1, -1)));
+      } else parent.append(inline(token.slice(1, -1), el("em")));
       last = match.index + token.length;
     }
     if (last < text.length) parent.append(text.slice(last));
@@ -207,6 +207,7 @@
     const ready = pendingFiles.filter(f => f.id);
     if (busy || (!text.trim() && !ready.length)) return;
     if (pendingFiles.some(f => !f.id && !f.error)) { say("Aguarde o envio dos anexos.", "warn"); return; }
+    if (pendingFiles.some(f => f.error)) { say("Um anexo não foi enviado. Remova-o (×) ou tente de novo antes de mandar a mensagem.", "warn"); return; }
     busy = true; form.classList.add("is-busy"); say("");
     const fileIds = ready.map(f => f.id), names = ready.map(f => f.name);
     pendingFiles = []; paintFiles();

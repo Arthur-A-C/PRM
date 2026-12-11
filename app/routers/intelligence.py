@@ -118,6 +118,9 @@ def upload(identifier: uuid.UUID, file: Annotated[UploadFile, File()], auth: Cur
         row = file_store.save(db, settings, auth.user, conversation, file.filename or "arquivo", data)
     except file_store.FileRejected as exc:
         raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:  # pasta de anexos sem permissão ou cheia: erro claro, sem detalhes do servidor
+        db.rollback()
+        raise HTTPException(503, "Armazenamento de anexos indisponível no servidor. Avise o administrador.") from exc
     db.commit()
     return file_store.describe(row)
 

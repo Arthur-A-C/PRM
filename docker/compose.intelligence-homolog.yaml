@@ -36,7 +36,7 @@ x-environment: &environment
   PRM_INTELLIGENCE_FALLBACKS: "false"
   PRM_INTELLIGENCE_CONFIRM_WRITES: "true"
   PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER: ${PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER:-60}
-  PRM_INTELLIGENCE_STORAGE_DIR: /app/data/intelligence
+  PRM_INTELLIGENCE_STORAGE_DIR: /app/data/products/intelligence
   PRM_INTELLIGENCE_AUTOMATION_ENABLED: "false"
   PRM_INTELLIGENCE_MS_CLIENT_ID: ${PRM_INTELLIGENCE_MS_CLIENT_ID:-}
   PRM_INTELLIGENCE_MS_TENANT: ${PRM_INTELLIGENCE_MS_TENANT:-common}
@@ -60,7 +60,6 @@ x-app: &app
     - products:/app/data/products
     - meetings:/app/data/meetings
     - integrations:/app/data/integrations
-    - intelligence:/app/data/intelligence
   depends_on:
     db: {condition: service_healthy}
 
@@ -113,4 +112,3 @@ volumes:
   products:
   meetings:
   integrations:
-  intelligence:
