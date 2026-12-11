@@ -1,0 +1,198 @@
+{
+  "name": "PRM Intelligence - Negociações pendentes",
+  "active": false,
+  "nodes": [
+    {
+      "id": "Agendamento",
+      "name": "Agendamento",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Negociações no PRM",
+      "name": "Negociações no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/negociacoes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "Montar aviso",
+      "name": "Montar aviso",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst hoje = new Date().toISOString().slice(0, 10);\nconst v = d.proxima_acao_vencida || [], w = d.aguardando_retorno || [];\nreturn [{json: {tem: v.length + w.length > 0, chave: 'negociacoes-' + hoje, titulo: 'Negociações pendentes',\n  texto: [...v.map(f => '- ação vencida: ' + f.nome + ' (' + f.proxima_acao + ')'), ...w.map(f => '- aguardando retorno: ' + f.nome)].join('\\n')}}];"
+      }
+    },
+    {
+      "id": "Há pendências?",
+      "name": "Há pendências?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        750,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{$json.tem}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Entregar no PRM",
+      "name": "Entregar no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/entregar",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chave: $json.chave, titulo: $json.titulo, texto: $json.texto}) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Agendamento": {
+      "main": [
+        [
+          {
+            "node": "Negociações no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Negociações no PRM": {
+      "main": [
+        [
+          {
+            "node": "Montar aviso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar aviso": {
+      "main": [
+        [
+          {
+            "node": "Há pendências?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Há pendências?": {
+      "main": [
+        [
+          {
+            "node": "Entregar no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "America/Sao_Paulo"
+  },
+  "tags": [
+    {
+      "name": "PRM Intelligence"
+    }
+  ],
+  "meta": {
+    "descricao": "Dias úteis às 9h: fornecedores com próxima ação vencida ou aguardando retorno.",
+    "situacao": "INATIVO: ative só após configurar PRM_BASE_URL, a credencial e o ambiente de testes."
+  }
+}

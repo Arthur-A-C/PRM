@@ -1,0 +1,167 @@
+{
+  "name": "PRM Intelligence - Lembretes de reuniões",
+  "active": false,
+  "nodes": [
+    {
+      "id": "Agendamento",
+      "name": "Agendamento",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Reuniões no PRM",
+      "name": "Reuniões no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/reunioes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "horas",
+              "value": "24"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "Um aviso por reunião",
+      "name": "Um aviso por reunião",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst p = (d.planner || []).map(r => ({id: 'p-' + r.id, t: r.titulo, q: r.inicio || r.data}));\nconst o = (d.outlook || []).map(r => ({id: 'o-' + r.id, t: r.assunto, q: r.inicio}));\nreturn [...p, ...o].map(r => ({json: {chave: 'reuniao-' + r.id, titulo: 'Reunião: ' + r.t, texto: 'Início: ' + r.q}}));"
+      }
+    },
+    {
+      "id": "Entregar no PRM",
+      "name": "Entregar no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        750,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/entregar",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chave: $json.chave, titulo: $json.titulo, texto: $json.texto}) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Agendamento": {
+      "main": [
+        [
+          {
+            "node": "Reuniões no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reuniões no PRM": {
+      "main": [
+        [
+          {
+            "node": "Um aviso por reunião",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Um aviso por reunião": {
+      "main": [
+        [
+          {
+            "node": "Entregar no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "America/Sao_Paulo"
+  },
+  "tags": [
+    {
+      "name": "PRM Intelligence"
+    }
+  ],
+  "meta": {
+    "descricao": "A cada hora: reuniões do Planner e do Outlook nas próximas 24 h, avisadas uma vez por reunião.",
+    "situacao": "INATIVO: ative só após configurar PRM_BASE_URL, a credencial e o ambiente de testes."
+  }
+}

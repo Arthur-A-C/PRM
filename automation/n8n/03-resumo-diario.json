@@ -1,0 +1,158 @@
+{
+  "name": "PRM Intelligence - Resumo diário",
+  "active": false,
+  "nodes": [
+    {
+      "id": "Agendamento",
+      "name": "Agendamento",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 18 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Atividades do dia",
+      "name": "Atividades do dia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/resumo",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "Montar resumo",
+      "name": "Montar resumo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst linhas = [...(d.historico_fornecedores || []).map(e => '- ' + e.quando + ' ' + e.fornecedor + ': ' + e.evento),\n  ...(d.itens_concluidos || []).map(e => '- concluído: ' + e.item)];\nreturn [{json: {chave: 'resumo-' + d.periodo[0], titulo: 'Resumo de ' + d.funcionario + ' — ' + d.periodo[0],\n  texto: linhas.length ? linhas.join('\\n') : 'Nenhum registro no PRM hoje.'}}];"
+      }
+    },
+    {
+      "id": "Entregar no PRM",
+      "name": "Entregar no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        750,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/entregar",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chave: $json.chave, titulo: $json.titulo, texto: $json.texto}) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Agendamento": {
+      "main": [
+        [
+          {
+            "node": "Atividades do dia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Atividades do dia": {
+      "main": [
+        [
+          {
+            "node": "Montar resumo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar resumo": {
+      "main": [
+        [
+          {
+            "node": "Entregar no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "America/Sao_Paulo"
+  },
+  "tags": [
+    {
+      "name": "PRM Intelligence"
+    }
+  ],
+  "meta": {
+    "descricao": "Dias úteis às 18h: resumo do que o dono do token registrou no PRM no dia (gestores podem duplicar por funcionário).",
+    "situacao": "INATIVO: ative só após configurar PRM_BASE_URL, a credencial e o ambiente de testes."
+  }
+}

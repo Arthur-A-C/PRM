@@ -1,0 +1,207 @@
+{
+  "name": "PRM Intelligence - Lembretes de tarefas",
+  "active": false,
+  "nodes": [
+    {
+      "id": "Agendamento",
+      "name": "Agendamento",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Tarefas no PRM",
+      "name": "Tarefas no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/tarefas",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "dias",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "Montar lembrete",
+      "name": "Montar lembrete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst hoje = new Date().toISOString().slice(0, 10);\nconst v = d.vencidas || [], a = d.a_vencer || [];\nreturn [{json: {tem: v.length + a.length > 0, chave: 'tarefas-' + hoje, titulo: 'Tarefas: ' + v.length + ' vencida(s), ' + a.length + ' a vencer',\n  texto: [...v.map(t => '- VENCIDA: ' + t.titulo), ...a.map(t => '- ' + t.data + ': ' + t.titulo)].join('\\n')}}];"
+      }
+    },
+    {
+      "id": "Há tarefas?",
+      "name": "Há tarefas?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        750,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{$json.tem}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Entregar no PRM",
+      "name": "Entregar no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/entregar",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chave: $json.chave, titulo: $json.titulo, texto: $json.texto}) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Agendamento": {
+      "main": [
+        [
+          {
+            "node": "Tarefas no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tarefas no PRM": {
+      "main": [
+        [
+          {
+            "node": "Montar lembrete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar lembrete": {
+      "main": [
+        [
+          {
+            "node": "Há tarefas?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Há tarefas?": {
+      "main": [
+        [
+          {
+            "node": "Entregar no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "America/Sao_Paulo"
+  },
+  "tags": [
+    {
+      "name": "PRM Intelligence"
+    }
+  ],
+  "meta": {
+    "descricao": "Dias úteis às 8h: tarefas vencidas e as que vencem hoje/amanhã.",
+    "situacao": "INATIVO: ative só após configurar PRM_BASE_URL, a credencial e o ambiente de testes."
+  }
+}

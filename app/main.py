@@ -28,7 +28,7 @@ from app.routers import catalog_comparison
 from app.routers import commercial_flow, data_exports, supplier_imports
 from app.routers import catalog_quality
 from app.routers import security
-from app.routers import intelligence
+from app.routers import intelligence, intelligence_automation
 from app.dependencies import require_module_access
 from app.services.body_limit import AnonymousBodyLimitMiddleware
 from app.services.http_security import SameOriginMiddleware, SecurityHeadersMiddleware, allowed_host_list
@@ -81,4 +81,5 @@ app.include_router(catalog_quality.router, dependencies=[Depends(require_module_
 app.include_router(security.router)  # etapas do login (só o cookie de autenticação incompleta)
 app.include_router(security.api, dependencies=[Depends(require_module_access)])
 app.include_router(intelligence.router, dependencies=[Depends(require_module_access)])  # 404 sem PRM_INTELLIGENCE_ENABLED
+app.include_router(intelligence_automation.router)  # token de automação próprio (n8n); 404 sem as flags
 app.include_router(pages.router)  # Catch-all page route must follow the API routes.

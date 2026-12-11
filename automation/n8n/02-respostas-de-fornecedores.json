@@ -1,0 +1,167 @@
+{
+  "name": "PRM Intelligence - Respostas de fornecedores",
+  "active": false,
+  "nodes": [
+    {
+      "id": "Agendamento",
+      "name": "Agendamento",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Buscar e-mails no PRM",
+      "name": "Buscar e-mails no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/emails",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "desde",
+              "value": "={{$getWorkflowStaticData('global').cursor || ''}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "Um aviso por resposta",
+      "name": "Um aviso por resposta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\n$getWorkflowStaticData('global').cursor = d.cursor;\nreturn (d.respostas_de_fornecedores || []).map(r => ({json: {chave: 'resposta-' + r.email_id, titulo: 'Resposta de ' + r.fornecedor,\n  texto: r.assunto + ' — ' + r.de + ' (score ' + r.score + ')\\n' + r.link}}));"
+      }
+    },
+    {
+      "id": "Entregar no PRM",
+      "name": "Entregar no PRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        750,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PRM_BASE_URL}}/api/v1/intelligence-automation/entregar",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 5000
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chave: $json.chave, titulo: $json.titulo, texto: $json.texto}) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURAR",
+          "name": "PRM Intelligence - token de automação"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Agendamento": {
+      "main": [
+        [
+          {
+            "node": "Buscar e-mails no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar e-mails no PRM": {
+      "main": [
+        [
+          {
+            "node": "Um aviso por resposta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Um aviso por resposta": {
+      "main": [
+        [
+          {
+            "node": "Entregar no PRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "America/Sao_Paulo"
+  },
+  "tags": [
+    {
+      "name": "PRM Intelligence"
+    }
+  ],
+  "meta": {
+    "descricao": "A cada 10 min identifica respostas de fornecedores (contato ou domínio do site) e avisa no PRM, uma vez por e-mail.",
+    "situacao": "INATIVO: ative só após configurar PRM_BASE_URL, a credencial e o ambiente de testes."
+  }
+}
