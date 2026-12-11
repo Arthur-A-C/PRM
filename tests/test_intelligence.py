@@ -73,7 +73,7 @@ def world(monkeypatch):
     engine_ = create_engine(postgres) if postgres else create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     tables = [Organization.__table__, User.__table__, *MEETING_TABLES, *(m.__table__ for m in (*SUPPLIER_MODELS, *INTELLIGENCE_MODELS))]
     if postgres:
-        Organization.metadata.drop_all(engine_, tables=tables)
+        _reset_schema(engine_)
     Organization.metadata.create_all(engine_, tables=tables)
     with Session(engine_, expire_on_commit=False) as db:
         org, other = Organization(name="Grupo"), Organization(name="Outra")
@@ -101,8 +101,17 @@ def world(monkeypatch):
         yield SimpleNamespace(client=client, state=state, engine=engine_, org=org, manager=manager, seller=seller, seller2=seller2,
                               outsider=outsider, someh=someh, bea=bea, session=lambda: Session(engine_, expire_on_commit=False))
     if postgres:
-        Organization.metadata.drop_all(engine_, tables=tables)
+        _reset_schema(engine_)
     engine_.dispose()
+
+
+def _reset_schema(engine_):
+    """Só para o banco DESCARTÁVEL de PRM_TEST_POSTGRES_URL: recria o schema public (tabelas extras dos testes incluídas)."""
+    from sqlalchemy import text
+    assert "teste" in str(engine_.url.database), "PRM_TEST_POSTGRES_URL precisa apontar para um banco de teste"
+    with engine_.begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
 
 
 def sse(response):
@@ -360,17 +369,22 @@ def test_migration_matches_models(world):
     from sqlalchemy import inspect
     fresh = create_engine("sqlite://", poolclass=StaticPool)
     Organization.__table__.create(fresh); User.__table__.create(fresh)
-    path = Path("migrations/versions/20261211_0028_prm_intelligence.py")
-    spec = importlib.util.spec_from_file_location("intelligence_migration", path)
-    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-    assert module.down_revision == "20261126_0027"
+    modules = []
+    for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation"):
+        spec = importlib.util.spec_from_file_location(name, Path(f"migrations/versions/{name}.py"))
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        modules.append(module)
+    assert modules[0].down_revision == "20261126_0027" and modules[1].down_revision == modules[0].revision
     with fresh.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
-            module.upgrade()
+            for module in modules:
+                module.upgrade()
             for model in INTELLIGENCE_MODELS:
                 assert {c["name"] for c in inspect(connection).get_columns(model.__tablename__)} == set(model.__table__.columns.keys())
-            module.downgrade()
-            assert "intelligence_actions" not in inspect(connection).get_table_names() and "users" in inspect(connection).get_table_names()
+            for module in reversed(modules):
+                module.downgrade()
+            assert not [t for t in inspect(connection).get_table_names() if t.startswith("intelligence_")]
+            assert "users" in inspect(connection).get_table_names()
 
 
 def test_claude_provider_request_shape_offline():
@@ -397,7 +411,8 @@ def test_claude_provider_request_shape_offline():
         seen["url"], seen["json"], seen["headers"] = str(request.url), json.loads(request.content), dict(request.headers)
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
     client = anthropic.Anthropic(api_key="sk-test", http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))
-    settings = Settings(_env_file=None, intelligence_enabled=True, intelligence_model="claude-opus-5-5")
+    settings = Settings(_env_file=None, intelligence_enabled=True, intelligence_model="claude-opus-5-5", intelligence_fallbacks=True)
+    assert Settings(_env_file=None).intelligence_fallbacks is False and Settings(_env_file=None).intelligence_model == "claude-haiku-5-5"
     provider = providers.AnthropicProvider(settings, client=client)
     session = provider.open_session("prompt fixo", [{"role": "user", "content": "oi"}],
                                     [providers.ToolSpec("buscar_fornecedores", "desc", {"type": "object", "properties": {}})])
