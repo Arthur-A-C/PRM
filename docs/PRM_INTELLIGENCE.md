@@ -4,9 +4,11 @@ A IA corporativa do PRM: uma única tela de conversa (menu **PRM Intelligence**)
 permissões do funcionário logado. Branch `feature/prm-intelligence` (base `release/prm-geral`). Desligada por padrão
 (`PRM_INTELLIGENCE_ENABLED=false`); hoje ligada **somente** na homologação `prm-kaue`.
 
-> Situação em 11/12/2026: **Fase 1 concluída e testada com a API real (Claude Haiku 5.5) na homologação.**
-> Microsoft Graph e n8n: estrutura completa e testada com serviços simulados; **ainda não validados com os serviços
-> reais** (dependem do registro do aplicativo no Entra ID e do n8n da empresa).
+> Situação em 11/12/2026: **em produção** (`https://192.168.0.199`, release/prm-geral `721b4b1`), ligado para todos os
+> funcionários, Claude Haiku 5.5, alterações com confirmação, automações externas desligadas. A partir de agora o
+> desenvolvimento segue direto na `release/prm-geral`.
+> Microsoft Graph: app "PRM Intelligence - DEV" registrado; a produção aguarda o Client Secret e a Redirect URI de
+> produção no Entra ID (seção 5.4). n8n: estrutura pronta, desligada.
 
 ---
 
@@ -170,6 +172,18 @@ Nada de permissões de aplicativo (acesso global aos e-mails). Fluxo: OAuth 2.0 
   token, cifragem, isolamento entre funcionários, envio só após confirmação, execução única).
 - Ainda não implementado: sincronização bidirecional Planner ↔ Outlook (precisa de webhooks do Graph com URL pública ou
   consulta delta no worker) e transcrições do Teams (exigem permissões com consentimento de administrador).
+
+### 5.4 Produção (instância principal)
+
+- Redirect URI a cadastrar no app (Entra ID → Autenticação → plataforma **Web** → Adicionar URI), além da de homologação:
+  `https://192.168.0.199/api/v1/intelligence/microsoft/callback`
+  (é o endereço pelo qual os funcionários abrem o PRM; HTTPS é obrigatório fora de localhost; apps com contas pessoais
+  não aceitam parâmetros de consulta na URI, e esta não tem).
+- Client Secret: arquivo `C:\Users\PW\Documents\PRM-deploy-backups\fase-a-seguranca-20261127\.env.intelligence`,
+  variável `PRM_INTELLIGENCE_MS_CLIENT_SECRET=` (última linha). Depois de salvar, recriar só a api com esse arquivo
+  (comando no LEIA-ME do kit de deploy).
+- Client id `894bbc97-c5a6-4979-9937-24428450d373`, tenant `common`, chave de cifra própria da produção (diferente da
+  homologação: quem conectou a conta na homologação precisa conectar de novo na produção).
 
 ## 6. n8n
 
