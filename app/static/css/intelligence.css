@@ -99,3 +99,21 @@
 }
 /* O campo do composer não leva a borda/anel de foco dos campos de formulário do PRM: o anel é do composer. */
 html:root .intel .intel-composer textarea, html:root .intel .intel-composer textarea:focus { border: 0; outline: 0; box-shadow: none; background: transparent; min-height: 1.6rem; padding: .3rem 0; }
+
+/* Anexos e Microsoft */
+html:root .intel .intel-attach { display: grid; flex: none; place-items: center; width: 2.3rem; height: 2.3rem; padding: 0; border: 0; border-radius: 9px; background: transparent; color: var(--cc-ink-3); cursor: pointer; }
+html:root .intel .intel-attach:hover { background: var(--cc-surface-2); color: var(--cc-primary); }
+html:root .intel .intel-attach .workspace-icon { width: 1.15rem; height: 1.15rem; }
+html:root .intel .intel-attachments { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 1.1rem .45rem; }
+html:root .intel .intel-attachments[hidden] { display: none; }
+html:root .intel .intel-file { display: inline-flex; align-items: center; gap: .3rem; max-width: 100%; padding: .2rem .25rem .2rem .6rem; border: 1px solid var(--cc-line); border-radius: 999px; background: var(--cc-surface-2); color: var(--cc-ink-2); font-size: .76rem; overflow-wrap: anywhere; }
+html:root .intel .intel-file.is-busy { opacity: .6; }
+html:root .intel .intel-file.is-error { border-color: var(--cc-alert); color: var(--cc-alert); }
+html:root .intel .intel-file-x { width: 1.3rem; height: 1.3rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+html:root .intel .intel-msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; }
+html:root .intel .intel-msg-files .intel-file { padding-right: .6rem; }
+html:root .intel .intel-ms { display: inline-flex; align-items: center; gap: .45rem; font-size: .74rem; color: var(--cc-ink-3); white-space: nowrap; }
+html:root .intel .intel-ms[hidden] { display: none; }
+html:root .intel .intel-ms-btn { padding: .25rem .6rem; border: 1px solid var(--cc-line-strong); border-radius: 7px; background: var(--cc-surface); color: var(--cc-primary); font-size: .74rem; font-weight: 600; text-decoration: none; cursor: pointer; }
+html:root .intel .intel-ms-btn[hidden] { display: none; }
+@media (max-width: 900px) { html:root .intel .intel-ms-label { display: none; } }

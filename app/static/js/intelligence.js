@@ -84,7 +84,41 @@
   }
 
   // ---------------------------------------------------------------- cartões de ação
-  const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa"};
+  const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa",
+    atualizar_tarefa: "Atualizar tarefa", concluir_tarefa: "Concluir tarefa", outlook_enviar_email: "Enviar e-mail",
+    outlook_responder_email: "Responder e-mail", calendario_criar: "Criar compromisso", calendario_atualizar: "Alterar compromisso",
+    contatos_criar: "Cadastrar contato"};
+  let pendingFiles = [];
+  const attachBox = $("[data-intel-attachments]"), fileInput = $("[data-intel-file]");
+  function paintFiles() {
+    attachBox.replaceChildren(); attachBox.hidden = !pendingFiles.length;
+    pendingFiles.forEach(f => {
+      const chip = el("span", "intel-file" + (f.error ? " is-error" : f.id ? "" : " is-busy"), f.name + (f.error ? " — " + f.error : f.id ? "" : " (enviando…)"));
+      const x = el("button", "intel-file-x", "×"); x.type = "button"; x.setAttribute("aria-label", "Remover " + f.name);
+      x.onclick = () => { pendingFiles = pendingFiles.filter(p => p !== f); paintFiles(); };
+      chip.append(x); attachBox.append(chip);
+    });
+  }
+  async function ensureConversation() {
+    if (!current) { const created = await api("/conversations", {method: "POST"}); current = created.id; }
+    return current;
+  }
+  async function uploadFiles(list) {
+    const max = (config && config.files && config.files.max_per_message) || 5;
+    for (const file of list) {
+      if (pendingFiles.length >= max) { say(`No máximo ${max} arquivos por mensagem.`, "warn"); break; }
+      const entry = {name: file.name}; pendingFiles.push(entry); paintFiles();
+      try {
+        const id = await ensureConversation();
+        const form = new FormData(); form.append("file", file);
+        const response = await fetch(`${API}/conversations/${id}/files`, {method: "POST", credentials: "same-origin", headers: {"X-CSRF-Token": csrf()}, body: form});
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Erro ${response.status}`);
+        entry.id = data.id;
+      } catch (error) { entry.error = error.message; }
+      paintFiles();
+    }
+  }
   function card(action) {
     let node = cards.get(action.id);
     if (!node) { node = el("div", "intel-card"); cards.set(action.id, node); }
@@ -121,7 +155,10 @@
   function renderMessage(m) {
     if (m.role === "event") { const li = el("li", "intel-event", m.text); thread.append(li); return; }
     const {li, body} = bubble(m.role);
-    if (m.role === "user") body.textContent = m.text;
+    if (m.role === "user") {
+      body.textContent = m.text;
+      if ((m.files || []).length) { const row = el("div", "intel-msg-files"); m.files.forEach(f => row.append(el("span", "intel-file", f.name))); li.append(row); }
+    }
     else {
       if (m.text) body.append(markdown(m.text));
       const actions = el("div", "intel-cards"); (m.actions || []).forEach(a => actions.append(card(a)));
@@ -167,18 +204,23 @@
 
   // ---------------------------------------------------------------- envio com streaming
   async function send(text) {
-    if (busy || !text.trim()) return;
+    const ready = pendingFiles.filter(f => f.id);
+    if (busy || (!text.trim() && !ready.length)) return;
+    if (pendingFiles.some(f => !f.id && !f.error)) { say("Aguarde o envio dos anexos.", "warn"); return; }
     busy = true; form.classList.add("is-busy"); say("");
+    const fileIds = ready.map(f => f.id), names = ready.map(f => f.name);
+    pendingFiles = []; paintFiles();
     try {
-      if (!current) { const created = await api("/conversations", {method: "POST"}); current = created.id; }
-      const mine = bubble("user"); mine.body.textContent = text;
+      await ensureConversation();
+      const mine = bubble("user"); mine.body.textContent = text || "Analise o(s) arquivo(s) anexado(s).";
+      if (names.length) { const row = el("div", "intel-msg-files"); names.forEach(n => row.append(el("span", "intel-file", n))); mine.li.append(row); }
       const answer = bubble("assistant"), status = el("div", "intel-status"), actions = el("div", "intel-cards");
       status.append(el("span", "intel-dots"), el("span", null, "Pensando…"));
       answer.li.append(status, actions);
       let raw = "", pending = false;
       const paint = () => { pending = false; answer.body.replaceChildren(markdown(raw)); toBottom(); };
       const response = await fetch(`${API}/conversations/${current}/messages`, {method: "POST", credentials: "same-origin",
-        headers: {"X-CSRF-Token": csrf(), "Content-Type": "application/json", Accept: "text/event-stream"}, body: JSON.stringify({text})});
+        headers: {"X-CSRF-Token": csrf(), "Content-Type": "application/json", Accept: "text/event-stream"}, body: JSON.stringify({text, file_ids: fileIds})});
       if (!response.ok || !response.body) {
         let detail = `Erro ${response.status}`; try { detail = (await response.json()).detail || detail; } catch (_) { /* ignora */ }
         throw new Error(detail);
@@ -191,6 +233,7 @@
         else if (kind === "status") status.lastChild.textContent = data.label + "…";
         else if (kind === "action") { actions.append(card(data.action)); toBottom(); }
         else if (kind === "error") answer.li.append(el("p", "intel-error", data.message));
+        else if (kind === "done" && data.cost_usd != null) usageToday(data.cost_usd);
       };
       for (;;) {
         const {value, done} = await reader.read();
@@ -223,7 +266,29 @@
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
   });
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; });
-  $("[data-intel-new]").onclick = () => { if (!busy) reset(); };
+  $("[data-intel-new]").onclick = () => { if (!busy) { pendingFiles = []; paintFiles(); reset(); } };
+  $("[data-intel-attach]").onclick = () => fileInput.click();
+  fileInput.addEventListener("change", () => { uploadFiles([...fileInput.files]); fileInput.value = ""; });
+  root.addEventListener("dragover", event => { if (event.dataTransfer?.types?.includes("Files")) event.preventDefault(); });
+  root.addEventListener("drop", event => { if (event.dataTransfer?.files?.length) { event.preventDefault(); uploadFiles([...event.dataTransfer.files]); } });
+  let spent = 0, asked = 0;
+  const money = v => "US$ " + v.toLocaleString("pt-BR", {minimumFractionDigits: 2, maximumFractionDigits: 4});
+  function usageToday(add) {
+    if (add != null) { spent += add; asked += 1; }
+    $("[data-intel-usage]").textContent = `Hoje: ${asked} pergunta(s) · custo estimado ${money(spent)}`;
+  }
+  function paintMicrosoft(ms) {
+    const box = $("[data-intel-ms]");
+    if (!ms || !ms.configured) { box.hidden = true; return; }
+    box.hidden = false;
+    $("[data-intel-ms-label]").textContent = ms.connected ? `Microsoft: ${ms.email || "conectada"}` : "Microsoft não conectada";
+    $("[data-intel-ms-connect]").hidden = !!ms.connected;
+    $("[data-intel-ms-disconnect]").hidden = !ms.connected;
+  }
+  $("[data-intel-ms-disconnect]").onclick = async () => {
+    if (!confirm("Desconectar sua conta Microsoft do PRM Intelligence? Os acessos guardados serão apagados.")) return;
+    try { await api("/microsoft/disconnect", {method: "POST"}); paintMicrosoft(await api("/microsoft/status")); } catch (e) { say(e.message, "error"); }
+  };
   $("[data-intel-toggle]").onclick = () => root.classList.toggle("is-side-open");
 
   (async () => {
@@ -236,6 +301,14 @@
         b.onclick = () => { if (s.includes("…")) { input.value = s.replace(/…/, ""); input.focus(); } else send(s); };
         box.append(b);
       });
+      fileInput.accept = config.files.accept;
+      spent = config.usage_today.custo_usd || 0; asked = config.usage_today.perguntas || 0; usageToday();
+      paintMicrosoft(config.microsoft);
+      const flag = new URLSearchParams(location.search).get("microsoft");
+      if (flag) {
+        say({conectado: "Conta Microsoft conectada.", recusado: "Conexão Microsoft cancelada.", erro: "Não foi possível conectar a conta Microsoft. Tente de novo."}[flag] || "", flag === "conectado" ? "" : "warn");
+        history.replaceState(null, "", location.pathname);
+      }
       const mode = $("[data-intel-mode]");
       mode.hidden = false; mode.textContent = config.confirm_writes ? "Alterações pedem confirmação" : "Alterações simples sem confirmação";
       if (!config.configured) say("A IA ainda não foi configurada pelo administrador (chave da API ou modelo). As conversas ficam salvas, mas não haverá resposta.", "warn");
