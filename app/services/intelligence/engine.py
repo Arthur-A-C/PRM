@@ -240,7 +240,9 @@ class Turn:
         from app.models import User
         settings = self.settings
         with self.session_factory() as db:
-            user = db.scalar(select(User).where(User.id == self.user_id, User.active.is_(True)))
+            # Trava a linha do funcionário até gravar a pergunta: duas perguntas simultâneas não furam o limite diário
+            # (a contagem e a inserção acontecem na mesma transação, uma de cada vez por funcionário).
+            user = db.scalar(select(User).where(User.id == self.user_id, User.active.is_(True)).with_for_update())
             if user is None:
                 return self.emit("error", message="Usuário inativo.")
             try:

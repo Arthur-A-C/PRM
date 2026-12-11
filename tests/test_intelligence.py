@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -426,3 +426,27 @@ def test_page_and_menu_entry():
     assert "Olá, Ana." in html and "Esta área já possui rota própria" not in html
     assert ("PRM Intelligence", "/intelligence") in visible_navigation("vendedor", NAV_ITEMS)
     assert api_allowed("vendedor", "/api/v1/intelligence/conversations") and api_allowed("vendedor", "/api/v1/intelligence/actions/x/confirm")
+
+
+@pytest.mark.skipif(not os.environ.get("PRM_TEST_POSTGRES_URL"), reason="concorrência real exige PostgreSQL (PRM_TEST_POSTGRES_URL)")
+def test_concurrent_questions_cannot_exceed_the_daily_limit(world):
+    """Contagem e gravação da pergunta acontecem com a linha do funcionário travada: o limite vale sob concorrência."""
+    import threading
+    w = world
+    settings = Settings(_env_file=None, intelligence_enabled=True, intelligence_daily_requests_per_user=1, intelligence_api_key="k", intelligence_model="m")
+    w.state.provider = FakeProvider([])
+    conversation = w.client.post("/api/v1/intelligence/conversations", headers=H).json()["id"]
+    outcomes, start = [], threading.Barrier(4)
+
+    def one():
+        turn = engine.Turn(w.session, settings, w.manager.id, uuid.UUID(conversation), "pergunta", provider_factory=lambda: FakeProvider([]))
+        start.wait()
+        outcomes.append([e["event"] for e in turn.stream()][0])
+    threads = [threading.Thread(target=one) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(outcomes) == ["error", "error", "error", "start"]
+    with w.session() as db:
+        assert db.scalar(select(func.count()).select_from(IntelligenceMessage).where(IntelligenceMessage.role == "user")) == 1
