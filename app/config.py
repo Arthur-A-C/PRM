@@ -185,6 +185,31 @@ class Settings(BaseSettings):
     # Domínios nossos (lojas próprias) que nunca devem ser tratados como concorrentes; separados por vírgula.
     radar_excluded_domains: str = ""
 
+    # PRM Intelligence (docs/PRM_INTELLIGENCE.md). Desligado por padrão: sem a flag, menu, página e API somem.
+    intelligence_enabled: bool = False
+    intelligence_provider: str = "anthropic"
+    intelligence_api_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    intelligence_allow_shared_key: bool = False  # true = sem chave própria, usa ANTHROPIC_API_KEY
+    intelligence_model: str = "claude-opus-5-5"
+    intelligence_effort: str = "medium"
+    intelligence_fallbacks: bool = True  # fallback do servidor quando o modelo recusa (refusal)
+    intelligence_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    intelligence_max_retries: int = Field(default=2, ge=0, le=5)
+    intelligence_max_output_tokens: int = Field(default=16000, ge=1024, le=64000)
+    # Limites por pergunta: rodadas modelo→ferramentas e chamadas de ferramenta (controle de custo e de laços).
+    intelligence_max_tool_rounds: int = Field(default=8, ge=1, le=20)
+    intelligence_max_tool_calls: int = Field(default=20, ge=1, le=60)
+    intelligence_history_messages: int = Field(default=16, ge=0, le=80)
+    intelligence_history_chars: int = Field(default=24000, ge=2000, le=200000)
+    intelligence_daily_requests_per_user: int = Field(default=150, ge=1, le=5000)
+    intelligence_max_message_chars: int = Field(default=8000, ge=200, le=50000)
+    # Autonomia: true = toda alteração no PRM pede confirmação no chat; false = alterações internas simples executam direto.
+    intelligence_confirm_writes: bool = True
+    intelligence_confirmation_minutes: int = Field(default=15, ge=1, le=240)
+    # Contatos de fornecedores (e-mail/telefone) não vão para o provedor externo, a menos que liberado.
+    intelligence_share_contact_details: bool = False
+    intelligence_retention_days: int = Field(default=180, ge=7, le=3650)
+
     @model_validator(mode="after")
     def _secure_cookie_in_production(self):
         # Sem PRM_SESSION_COOKIE_SECURE explícito, produção usa cookie Secure (só HTTPS). Desenvolvimento local

@@ -25,6 +25,7 @@ from app.models.weekly_agenda import WeeklyAgenda, WeeklyAgendaRevision, WeeklyA
 from app.models.product_radar import (RadarSource, RadarSearch, RadarProduct, RadarEvidence,
                                       RadarMatch, RadarOpportunity, RadarHistory, RadarMarketProfile)
 from app.models.commercial_data import SupplierImportRun, DataExportJob
+from app.models.intelligence import IntelligenceAction, IntelligenceConversation, IntelligenceMessage
 from app.models.catalog_comparison import (CmpCoverage, CmpImport, CmpObservation, CmpOffer, CmpPair, CmpRejection,
                                            CmpIssue, CmpReview, CmpRun, CmpSource, CmpVariant)
 
