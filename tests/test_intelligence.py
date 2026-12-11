@@ -357,7 +357,8 @@ def test_history_is_text_only_and_marks_system_records(world):
     # pergunta anterior; resposta + registro da confirmação (no papel da IA, nunca grudado no pedido seguinte); pergunta atual
     assert [h["role"] for h in history] == ["user", "assistant", "user"]
     assert history[0]["content"] == "score" and history[1]["content"].startswith("Confirme no cartão.")
-    assert "[Registro automático do PRM" in history[1]["content"] and "executada no PRM" in history[1]["content"]
+    assert "[Registro automático do PRM: ação alterar_score_fornecedor confirmada e executada]" in history[1]["content"]
+    assert "Morno" not in history[1]["content"]  # o texto livre do resumo não volta no papel da IA
     assert history[2]["content"][-1]["text"] == "e agora?"
 
 

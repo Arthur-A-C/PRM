@@ -226,9 +226,14 @@ def history_for_model(db, conversation, settings, exclude_id=None):
     turns = []
     for r in rows:
         if r.role == "event":
-            # Fica junto da resposta anterior da IA (papel assistant): se fosse uma mensagem "user", a API juntaria o
-            # registro com o próximo pedido do funcionário e o modelo poderia tratar o pedido real como automático.
-            role, text = "assistant", f"[Registro automático do PRM, não é pedido do funcionário: {r.text}]"
+            data = r.data or {}
+            if not data.get("tool"):
+                # Avisos de automação (n8n) e registros antigos têm texto vindo de fora: não voltam ao modelo.
+                continue
+            # Só a confirmação/cancelamento gerado pelo próprio PRM, em texto FIXO (ferramenta + situação, sem o texto livre
+            # do resumo). Fica junto da resposta anterior da IA: como mensagem "user", a API juntaria o registro ao pedido
+            # seguinte e o modelo poderia tratar o pedido real como automático.
+            role, text = "assistant", f"[Registro automático do PRM: ação {data['tool']} {STATUS_LABELS.get(data.get('status'), 'registrada')}]"
         elif r.role == "user":
             attached = (r.data or {}).get("files") or []
             role, text = "user", r.text + ("\n[Anexos enviados: " + "; ".join(f"{f['name']} (id {f['id']})" for f in attached) + "]" if attached else "")
@@ -486,7 +491,8 @@ def decide(db, user, settings, action_id, approve):
         raise Conflict("O prazo para confirmar esta ação expirou. Peça de novo ao PRM Intelligence.")
     if not approve:
         action.status, action.decided_at = REJECTED, _now()
-        _append(db, conversation, user, "event", f"Ação cancelada pelo funcionário: {action.summary}", {"actions": [str(action.id)]})
+        _append(db, conversation, user, "event", f"Ação cancelada pelo funcionário: {action.summary}",
+                {"actions": [str(action.id)], "tool": action.tool, "status": REJECTED})
         db.commit()
         return serialize_action(action)
     ctx = ToolContext(db, SimpleNamespace(user=user), settings, action.conversation_id)
@@ -517,6 +523,6 @@ def _finish(db, user, conversation, identifier, status, result=None, error=""):
     conversation = db.get(IntelligenceConversation, action.conversation_id)
     text = (f"Ação confirmada pelo funcionário e executada no PRM: {action.summary}" if status == CONFIRMED
             else f"Ação confirmada pelo funcionário, mas o PRM recusou: {action.summary}. Motivo: {error}")
-    _append(db, conversation, user, "event", text, {"actions": [str(action.id)]})
+    _append(db, conversation, user, "event", text, {"actions": [str(action.id)], "tool": action.tool, "status": status})
     db.commit()
     return serialize_action(action)
