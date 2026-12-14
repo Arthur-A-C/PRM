@@ -58,7 +58,7 @@ def config(auth: CurrentAuth, db: DbSession, settings: AppSettings):
             "daily_requests": settings.intelligence_daily_requests_per_user, "user": {"name": auth.user.name, "role": auth.user.role},
             "suggestions": SUGGESTIONS["gestor" if auth.user.role in MANAGERS else "vendedor"],
             "files": {"max_mb": settings.intelligence_max_file_mb, "max_per_message": settings.intelligence_max_files_per_message,
-                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.vtt"},
+                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.html,.htm,.vtt"},
             "usage_today": {"perguntas": today["perguntas"], "custo_usd": today["custo_usd"]},
             "memories_count": memory_store.count_memories(db, auth.user),
             "proactive_count": len(proactive_service.list_active_events(db, auth.user, limit=20)),

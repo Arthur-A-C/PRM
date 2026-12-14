@@ -223,6 +223,49 @@ def test_attachments_are_validated_extracted_sent_and_isolated(world, tmp_path):
     assert messages.status_code == 404
 
 
+def test_outlook_utf16_txt_and_html_attachments(world, tmp_path):
+    w = world
+    settings_with(w, intelligence_storage_dir=str(tmp_path))
+    cfg = w.client.get("/api/v1/intelligence/config").json()
+    assert ".html" in cfg["files"]["accept"] and ".htm" in cfg["files"]["accept"]
+
+    conversation = w.client.post("/api/v1/intelligence/conversations", headers=H).json()["id"]
+    up = lambda name, data: w.client.post(f"/api/v1/intelligence/conversations/{conversation}/files", headers=H, files={"file": (name, data)})
+
+    # 1) UTF-16 LE com BOM (assinatura salva pelo Outlook no Windows)
+    utf16_le = up("assinatura.txt", "Kauê Borges | Engenharia\r\nchoicetech.com.br".encode("utf-16"))
+    assert utf16_le.status_code == 201 and utf16_le.json()["kind"] == "text"
+    # 2) UTF-16 BE com BOM
+    utf16_be = up("be.txt", b"\xfe\xff" + "Assinatura BE".encode("utf-16-be"))
+    assert utf16_be.status_code == 201 and utf16_be.json()["kind"] == "text"
+
+    # 3) HTML/HTM estilo assinatura do Outlook (com style/comentário condicional/script a remover)
+    outlook_htm = (
+        "<html><head><style>p{color:red}</style><!--[if gte mso 9]><xml>noise</xml><![endif]--></head>"
+        "<body><script>alert(1)</script><p><b>Kauê Borges</b> | Engenharia</p>"
+        '<a href="https://choicetech.com.br">Choice</a></body></html>'
+    ).encode("utf-8")
+    htm = up("assinatura.htm", outlook_htm)
+    html = up("assinatura.html", outlook_htm)
+    assert htm.status_code == 201 and htm.json()["kind"] == "text"
+    assert html.status_code == 201 and html.json()["kind"] == "text"
+
+    with w.session() as db:
+        le_row = db.get(IntelligenceFile, uuid.UUID(utf16_le.json()["id"]))
+        be_row = db.get(IntelligenceFile, uuid.UUID(utf16_be.json()["id"]))
+        htm_row = db.get(IntelligenceFile, uuid.UUID(htm.json()["id"]))
+        assert "Kauê Borges | Engenharia" in le_row.extracted_text and "\x00" not in le_row.extracted_text
+        assert "Assinatura BE" in be_row.extracted_text and "\x00" not in be_row.extracted_text
+        assert "Kauê Borges" in htm_row.extracted_text and "Engenharia" in htm_row.extracted_text
+        assert "alert(1)" not in htm_row.extracted_text and "p{color:red}" not in htm_row.extracted_text
+
+    # 4) Binário disfarçado de .txt ou .htm continua rejeitado
+    bad_txt = up("binario.txt", b"\x00\x01\x02binario")
+    bad_htm = up("binario.htm", b"MZ\x90\x00binario")
+    assert bad_txt.status_code == 422 and "parece binário" in bad_txt.json()["detail"]
+    assert bad_htm.status_code == 422 and "parece binário" in bad_htm.json()["detail"]
+
+
 # ------------------------------------------------------------------------------------------------ consumo
 
 def test_usage_and_estimated_cost_per_employee(world):

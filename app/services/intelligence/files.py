@@ -1,6 +1,6 @@
 """Anexos do PRM Intelligence: validação pelo conteúdo (não pela extensão), armazenamento fora do banco e extração de texto.
 
-Tipos aceitos: imagens (PNG, JPEG, WEBP, GIF), PDF, planilhas (XLSX, CSV), documentos (DOCX, TXT, MD).
+Tipos aceitos: imagens (PNG, JPEG, WEBP, GIF), PDF, planilhas (XLSX, CSV), documentos (DOCX, HTML/HTM, TXT, MD).
 Imagens e PDF vão ao modelo como imagem/documento na mensagem em que foram enviados; o texto extraído (PDF, planilha,
 documento) fica guardado para a ferramenta ``ler_anexo`` consultar depois. Tudo é dado do funcionário, nunca instrução.
 """
@@ -18,7 +18,8 @@ from pathlib import Path
 from app.models.intelligence import IntelligenceFile
 
 IMAGE_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif", b"GIF89a": "image/gif"}
-TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".vtt": "text/vtt"}
+TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".vtt": "text/vtt",
+              ".html": "text/html", ".htm": "text/html"}
 
 
 # Arquivos compactados (XLSX/DOCX): limites contra "bomba de descompressão".
@@ -44,6 +45,24 @@ def _safe_zip(data: bytes) -> zipfile.ZipFile:
     return archive
 
 
+def _unicode_bom_encoding(data: bytes) -> str | None:
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "utf-32"
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    return None
+
+
+def _looks_like_text(text: str) -> bool:
+    sample = text[:4096]
+    if not sample:
+        return True
+    if "\x00" in sample:
+        return False
+    bad = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\t\n\r\f\v")
+    return bad / len(sample) <= 0.05
+
+
 def _detect(name: str, data: bytes):
     """(kind, media_type) pelo conteúdo. kind: image | pdf | sheet | document | text."""
     suffix = Path(name).suffix.lower()
@@ -64,19 +83,57 @@ def _detect(name: str, data: bytes):
     if data.startswith(b"\xd0\xcf\x11\xe0"):
         raise FileRejected("Formatos antigos do Office (.xls/.doc) não são aceitos; salve como .xlsx ou .docx.")
     if suffix in TEXT_TYPES:
-        if b"\x00" in data[:4096]:
+        enc = _unicode_bom_encoding(data)
+        if enc:
+            try:
+                decoded = data.decode(enc)
+            except UnicodeDecodeError as exc:
+                raise FileRejected("O arquivo de texto parece binário.") from exc
+            if not _looks_like_text(decoded):
+                raise FileRejected("O arquivo de texto parece binário.")
+        elif b"\x00" in data[:4096]:
             raise FileRejected("O arquivo de texto parece binário.")
         return ("sheet" if suffix == ".csv" else "text"), TEXT_TYPES[suffix]
-    raise FileRejected("Tipo de arquivo não aceito. Envie imagens, PDF, XLSX, CSV, DOCX, TXT ou MD.")
+    raise FileRejected("Tipo de arquivo não aceito. Envie imagens, PDF, XLSX, CSV, DOCX, HTML, TXT ou MD.")
 
 
 def _decode(data: bytes) -> str:
+    enc = _unicode_bom_encoding(data)
+    if enc:
+        try:
+            return data.decode(enc).replace("\x00", "")
+        except UnicodeDecodeError:
+            pass
     for encoding in ("utf-8-sig", "cp1252", "latin-1"):
         try:
-            return data.decode(encoding)
+            return data.decode(encoding).replace("\x00", "")
         except UnicodeDecodeError:
             continue
-    return data.decode("utf-8", "replace")
+    return data.decode("utf-8", "replace").replace("\x00", "")
+
+
+def _extract_html(raw_html: str, limit: int) -> str:
+    from html import unescape
+    cleaned = re.sub(r"<script\b[^>]*>.*?</script>", "", raw_html, flags=re.I | re.S)
+    cleaned = re.sub(r"<style\b[^>]*>.*?</style>", "", cleaned, flags=re.I | re.S)
+    cleaned = re.sub(r"<!--.*?-->", "", cleaned, flags=re.S)
+    body_match = re.search(r"<body\b[^>]*>(.*?)</body>", cleaned, flags=re.I | re.S)
+    fragment = body_match.group(1) if body_match else re.sub(r"<head\b[^>]*>.*?</head>", "", cleaned, flags=re.I | re.S)
+
+    plain = re.sub(r"<br\s*/?>|</(?:p|div|tr|li|h[1-6])>", "\n", fragment, flags=re.I)
+    plain = re.sub(r"</t[dh]>", " | ", plain, flags=re.I)
+    plain = re.sub(r"<[^>]+>", "", plain)
+    plain = unescape(plain).replace("\xa0", " ")
+    plain_lines = [line.strip() for line in plain.splitlines()]
+    plain = re.sub(r"\n{3,}", "\n\n", "\n".join(plain_lines)).strip()
+
+    clean_html = re.sub(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", "", fragment, flags=re.I)
+    clean_html = re.sub(r"javascript\s*:", "", clean_html, flags=re.I)
+    clean_html = re.sub(r"\n{3,}", "\n\n", clean_html).strip()
+
+    if plain and clean_html:
+        return f"--- Texto extraído ---\n{plain}\n\n--- HTML limpo ---\n{clean_html}"[:limit]
+    return (plain or clean_html)[:limit]
 
 
 def _extract(kind, media, data: bytes, limit: int) -> str:
@@ -139,6 +196,8 @@ def _extract(kind, media, data: bytes, limit: int) -> str:
         text = re.sub(r"<[^>]+>", "", xml)
         from html import unescape
         return unescape(text)[:limit]
+    if media == "text/html":
+        return _extract_html(_decode(data), limit)
     return _decode(data)[:limit]
 
 
