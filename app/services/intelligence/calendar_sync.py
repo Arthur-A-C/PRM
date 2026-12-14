@@ -20,7 +20,7 @@ from app.models import User
 from app.models.intelligence import IntelligenceCalendarLink
 from app.models.meetings import Activity, Meeting
 from app.services import planner_hub
-from app.services.intelligence import microsoft
+from app.services.intelligence import microsoft, scheduling
 from app.services.intelligence.tools import ToolContext, ToolError, ZONE, _http, activity_link, supplier_link
 from app.services.meeting_activities import get_meeting
 
@@ -142,96 +142,158 @@ def create_synced_meeting(
     pauta: str = "",
     sincronizar_outlook: bool = True,
     teams: bool = True,
+    recorrencia: str = "unica",
+    ocorrencias: int = 1,
+    permitir_agenda_nao_verificada: bool = True,
+    action_id: uuid.UUID | None = None,
 ) -> dict:
     from app.routers.meetings import PlannerItemInput
 
     names, attendee_emails = _resolve_participants(ctx, participantes_internos or [], participantes_externos or [])
-    duplicate = _find_duplicate_meeting(ctx.db, ctx.user, titulo, dia, inicio)
-    if duplicate is not None:
-        raise ToolError(
-            f"Já existe uma reunião aberta com o título “{titulo}” em {dia.strftime('%d/%m/%Y')} às {inicio.strftime('%H:%M')}."
+    days = scheduling.expand_recurrence(dia, recorrencia, ocorrencias)
+
+    # Revalidação obrigatória antes da criação (PRM, holds, sala, preferências e Microsoft Graph)
+    all_warnings, all_unverified = [], []
+    for occ_day in days:
+        dup = _find_duplicate_meeting(ctx.db, ctx.user, titulo, occ_day, inicio)
+        if dup is not None:
+            if action_id:
+                scheduling.finish_hold(ctx.db, action_id, "released")
+            raise ToolError(
+                f"Já existe uma reunião aberta com o título “{titulo}” em {occ_day.strftime('%d/%m/%Y')} às {inicio.strftime('%H:%M')}."
+            )
+        start_dt = datetime.combine(occ_day, inicio, ZONE)
+        end_dt = start_dt + timedelta(minutes=duracao_minutos)
+        avail = scheduling.check_availability(
+            ctx.db, ctx.settings, ctx.user,
+            participant_user_ids=participantes_internos or [],
+            external_emails=participantes_externos or [],
+            start_dt=start_dt, end_dt=end_dt, room_name=local,
+            ignore_action_id=action_id,
+            is_supplier_meeting=bool(fornecedor_id),
+            check_graph=sincronizar_outlook,
         )
+        if not avail["disponivel_para_todos"]:
+            if action_id:
+                scheduling.finish_hold(ctx.db, action_id, "released")
+            sug = scheduling.find_common_slots(
+                ctx.db, ctx.settings, ctx.user,
+                participant_user_ids=participantes_internos or [],
+                external_emails=participantes_externos or [],
+                start_day=occ_day, end_day=occ_day + timedelta(days=4),
+                duration_minutes=duracao_minutos, room_name=local,
+                is_supplier_meeting=bool(fornecedor_id), limit=4,
+            )
+            reasons = "; ".join(f"{c['pessoa']}: {c['detalhe']}" for c in avail["conflitos"][:4])
+            sug_txt = ", ".join(f"{s['dia']} {s['inicio']}–{s['fim']}" for s in sug["horarios_sugeridos"][:3])
+            raise ToolError(
+                f"Conflito de agenda em {occ_day.strftime('%d/%m/%Y')}: {reasons}"
+                + (f". Horários livres sugeridos: {sug_txt}" if sug_txt else "")
+            )
+        if not permitir_agenda_nao_verificada and not avail["todas_agendas_verificadas"]:
+            if action_id:
+                scheduling.finish_hold(ctx.db, action_id, "released")
+            missing_lbl = ", ".join(f"{u['pessoa']} ({u['motivo']})" for u in avail["agendas_nao_verificadas"])
+            raise ToolError(f"Não foi possível confirmar a disponibilidade de todas as agendas: {missing_lbl}")
+        all_warnings.extend(avail["avisos"])
+        for u in avail["agendas_nao_verificadas"]:
+            if u not in all_unverified:
+                all_unverified.append(u)
 
-    payload = _http(lambda: PlannerItemInput(
-        type="meeting",
-        title=titulo,
-        description=pauta,
-        supplier_id=fornecedor_id,
-        date=dia,
-        time=inicio,
-        duration_minutes=duracao_minutos,
-        participants=names,
-        location=local,
-        origin="supplier" if fornecedor_id else "planner",
-    ))
-    created = _http(lambda: planner_hub.create_item(ctx.db, ctx.user, payload))
-    meeting_id = uuid.UUID(created["meeting_id"])
-    activity_id = uuid.UUID(created["activity_id"])
+    created_occurrences = []
+    has_graph_write = sincronizar_outlook and _has_calendar_write(ctx)
+    first_out = None
 
-    out = {
-        "meeting_id": str(meeting_id),
-        "activity_id": str(activity_id),
-        "titulo": titulo,
-        "dia": dia.isoformat(),
-        "inicio": inicio.strftime("%H:%M"),
-        "duracao_minutos": duracao_minutos,
-        "participantes": names,
-        "link": f"/planner?view=reunioes&meeting={meeting_id}",
-        "atividade_link": activity_link(activity_id),
-        "outlook_sincronizado": False,
-        "teams_link": None,
-        "observacao": None,
-    }
-    if fornecedor_id:
-        out["fornecedor_link"] = supplier_link(fornecedor_id)
-
-    if not sincronizar_outlook:
-        return out
-
-    if not _has_calendar_write(ctx):
-        out["observacao"] = "Reunião criada no Planner. Conta Microsoft não conectada (ou sem permissão de calendário) para sincronizar no Outlook."
-        return out
-
-    end_dt = datetime.combine(dia, inicio) + timedelta(minutes=duracao_minutos)
-    try:
-        ev = microsoft.create_event(ctx, microsoft.CreateEventArgs(
-            assunto=titulo,
-            dia=dia,
-            inicio=inicio,
-            fim=end_dt.time(),
-            participantes=attendee_emails,
-            local=local,
-            descricao=pauta,
-            teams=teams,
+    for occ_day in days:
+        payload = _http(lambda occ_day=occ_day: PlannerItemInput(
+            type="meeting",
+            title=titulo,
+            description=pauta,
+            supplier_id=fornecedor_id,
+            date=occ_day,
+            time=inicio,
+            duration_minutes=duracao_minutos,
+            participants=names,
+            location=local,
+            origin="supplier" if fornecedor_id else "planner",
+            allow_conflict=True,  # já validado acima para todos os participantes e Outlook
         ))
-        info = {
-            "event_id": ev.get("id") or "",
-            "web_link": ev.get("link") or "",
-            "teams_url": ev.get("teams") or "",
+        created = _http(lambda payload=payload: planner_hub.create_item(ctx.db, ctx.user, payload))
+        meeting_id = uuid.UUID(created["meeting_id"])
+        activity_id = uuid.UUID(created["activity_id"])
+
+        occ_out = {
+            "meeting_id": str(meeting_id),
+            "activity_id": str(activity_id),
+            "titulo": titulo,
+            "dia": occ_day.isoformat(),
+            "inicio": inicio.strftime("%H:%M"),
+            "duracao_minutos": duracao_minutos,
+            "participantes": names,
+            "link": f"/planner?view=reunioes&meeting={meeting_id}",
+            "atividade_link": activity_link(activity_id),
+            "outlook_sincronizado": False,
+            "teams_link": None,
+            "observacao": None,
         }
-        _upsert_link(
-            ctx.db, ctx.user, meeting_id, activity_id,
-            external_event_id=info["event_id"],
-            external_web_link=info["web_link"],
-            teams_join_url=info["teams_url"],
-            sync_status="synced",
-            last_synced_at=_now(),
-            last_error="",
-        )
-        _annotate_meeting_outlook(ctx.db, meeting_id, activity_id, info)
-        out["outlook_sincronizado"] = True
-        out["outlook_link"] = info["web_link"] or None
-        out["teams_link"] = info["teams_url"] or None
-        if ev.get("observacao"):
-            out["observacao"] = ev["observacao"]
-    except (ToolError, microsoft.MicrosoftError) as exc:
-        _upsert_link(
-            ctx.db, ctx.user, meeting_id, activity_id,
-            sync_status="error",
-            last_error=str(exc)[:500],
-        )
-        out["observacao"] = f"Reunião criada no Planner, mas falhou ao sincronizar com o Outlook: {exc}"
-    return out
+        if fornecedor_id:
+            occ_out["fornecedor_link"] = supplier_link(fornecedor_id)
+
+        if sincronizar_outlook and not has_graph_write:
+            occ_out["observacao"] = "Reunião criada no Planner. Conta Microsoft não conectada (ou sem permissão de calendário) para sincronizar no Outlook."
+        elif has_graph_write:
+            end_dt = datetime.combine(occ_day, inicio) + timedelta(minutes=duracao_minutos)
+            try:
+                ev = microsoft.create_event(ctx, microsoft.CreateEventArgs(
+                    assunto=titulo,
+                    dia=occ_day,
+                    inicio=inicio,
+                    fim=end_dt.time(),
+                    participantes=attendee_emails,
+                    local=local,
+                    descricao=pauta,
+                    teams=teams,
+                ))
+                info = {
+                    "event_id": ev.get("id") or "",
+                    "web_link": ev.get("link") or "",
+                    "teams_url": ev.get("teams") or "",
+                }
+                _upsert_link(
+                    ctx.db, ctx.user, meeting_id, activity_id,
+                    external_event_id=info["event_id"],
+                    external_web_link=info["web_link"],
+                    teams_join_url=info["teams_url"],
+                    sync_status="synced",
+                    last_synced_at=_now(),
+                    last_error="",
+                )
+                _annotate_meeting_outlook(ctx.db, meeting_id, activity_id, info)
+                occ_out["outlook_sincronizado"] = True
+                occ_out["outlook_link"] = info["web_link"] or None
+                occ_out["teams_link"] = info["teams_url"] or None
+                if ev.get("observacao"):
+                    occ_out["observacao"] = ev["observacao"]
+            except (ToolError, microsoft.MicrosoftError) as exc:
+                _upsert_link(
+                    ctx.db, ctx.user, meeting_id, activity_id,
+                    sync_status="error",
+                    last_error=str(exc)[:500],
+                )
+                occ_out["observacao"] = f"Reunião criada no Planner, mas falhou ao sincronizar com o Outlook: {exc}"
+
+        created_occurrences.append(occ_out)
+        if first_out is None:
+            first_out = occ_out
+
+    if action_id:
+        scheduling.finish_hold(ctx.db, action_id, "confirmed")
+
+    first_out["agendas_nao_verificadas"] = all_unverified
+    first_out["avisos"] = [w["detalhe"] for w in all_warnings]
+    if len(created_occurrences) > 1:
+        first_out["ocorrencias_criadas"] = created_occurrences
+    return first_out
 
 
 def update_or_cancel_synced_meeting(
@@ -274,6 +336,21 @@ def update_or_cancel_synced_meeting(
     new_desc = pauta if pauta is not None else (event.description or "")
     new_status = "cancelled" if acao == "cancelar" else ("todo" if event.status == "cancelled" else event.status)
 
+    if acao == "remarcar" and new_time is not None:
+        start_dt = datetime.combine(new_day, new_time, ZONE)
+        end_dt = start_dt + timedelta(minutes=new_dur)
+        ext = [p for p in (sched.get("participants") or []) if isinstance(p, str) and "@" in p]
+        p_ids = [event.assignee_user_id] if event.assignee_user_id else []
+        avail = scheduling.check_availability(
+            ctx.db, ctx.settings, ctx.user,
+            participant_user_ids=p_ids, external_emails=ext,
+            start_dt=start_dt, end_dt=end_dt, room_name=new_local,
+            ignore_meeting_id=meeting.id, check_graph=_has_calendar_write(ctx),
+        )
+        if not avail["disponivel_para_todos"]:
+            reasons = "; ".join(f"{c['pessoa']}: {c['detalhe']}" for c in avail["conflitos"][:4])
+            raise ToolError(f"Conflito ao remarcar reunião: {reasons}")
+
     payload = _http(lambda: ScheduleInput(
         version=meeting.version,
         title=new_title,
@@ -288,6 +365,7 @@ def update_or_cancel_synced_meeting(
         status=new_status if new_status in ("todo", "done", "cancelled") else "todo",
         timezone=meeting.timezone or "America/Sao_Paulo",
         reason=motivo,
+        allow_conflict=True,
     ))
     _http(lambda: planner_hub.reschedule(ctx.db, ctx.user, meeting, payload))
 
@@ -442,7 +520,7 @@ def pull_outlook_changes(ctx: ToolContext) -> dict:
         try:
             remote = microsoft.graph(
                 ctx, "GET", f"/me/events/{microsoft._gid(link.external_event_id)}",
-                params={"$select": "id,subject,start,end,location,isCancelled,webLink"},
+                params={"$select": "id,subject,start,end,location,isCancelled,webLink,attendees"},
                 headers={"Prefer": 'outlook.timezone="E. South America Standard Time"'},
             )
             remote_cancelled = bool(remote.get("isCancelled"))
@@ -452,6 +530,18 @@ def pull_outlook_changes(ctx: ToolContext) -> dict:
             else:
                 errors.append({"meeting_id": str(meeting.id), "erro": str(exc)})
                 continue
+
+        declined = [
+            ((a.get("emailAddress") or {}).get("name") or (a.get("emailAddress") or {}).get("address") or "")
+            for a in (remote.get("attendees") or [])
+            if ((a.get("status") or {}).get("response") or "").lower() == "declined"
+        ]
+        if declined:
+            meta = dict(meeting.metadata_confirmed or {})
+            outlook_meta = dict(meta.get("outlook") or {})
+            outlook_meta["recusados"] = declined
+            meta["outlook"] = outlook_meta
+            meeting.metadata_confirmed = meta
 
         sched = (meeting.metadata_confirmed or {}).get("schedule") or {}
         if remote_cancelled:
@@ -515,6 +605,7 @@ def pull_outlook_changes(ctx: ToolContext) -> dict:
             status="todo" if event.status not in ("todo", "done", "cancelled") else event.status,
             timezone=meeting.timezone or "America/Sao_Paulo",
             reason="Alteração sincronizada do Outlook",
+            allow_conflict=True,
         )
         planner_hub.reschedule(ctx.db, ctx.user, meeting, payload)
         link.last_synced_at = _now()

@@ -39,6 +39,7 @@ class ToolContext:
     auth: object
     settings: object
     conversation_id: object = None
+    action_id: object = None
 
     @property
     def user(self):
@@ -58,6 +59,7 @@ class Tool:
     run: Callable[[ToolContext, Args], dict]
     status: str
     preview: Callable[[ToolContext, Args], str] | None = None
+    always_confirm: bool = False
 
     def schema(self) -> dict:
         return _clean(self.args.model_json_schema())
@@ -1148,27 +1150,72 @@ class ScheduleMeetingArgs(Args):
     participantes_internos: list[uuid.UUID] = Field(default_factory=list, max_length=20, description="Ids de funcionários do PRM.")
     participantes_externos: list[str] = Field(default_factory=list, max_length=20, description="E-mails externos (fornecedores/convidados).")
     fornecedor_id: uuid.UUID | None = Field(default=None, description="Fornecedor vinculado, quando houver.")
-    local: str = Field(default="", max_length=240)
+    local: str = Field(default="", max_length=240, description="Sala ou local.")
     pauta: str = Field(default="", max_length=5000, description="Descrição e pauta da reunião.")
     sincronizar_outlook: bool = Field(default=True)
     teams: bool = Field(default=True, description="Gerar link do Teams quando a conta suportar.")
+    recorrencia: Literal["unica", "semanal", "quinzenal", "mensal"] = "unica"
+    ocorrencias: int = Field(default=1, ge=1, le=12)
+    permitir_agenda_nao_verificada: bool = Field(default=True, description="Se false, exige verificação de todas as agendas no Outlook.")
 
 
 def _schedule_meeting_preview(ctx, args: ScheduleMeetingArgs):
-    from app.services.intelligence import calendar_sync
+    from app.services.intelligence import calendar_sync, scheduling
     names, _ = calendar_sync._resolve_participants(ctx, args.participantes_internos, args.participantes_externos)
     supplier = _scope_supplier(ctx, args.fornecedor_id) if args.fornecedor_id else None
-    dup = calendar_sync._find_duplicate_meeting(ctx.db, ctx.user, args.titulo, args.dia, args.inicio)
-    if dup is not None:
-        raise ToolError(f"Já existe uma reunião aberta com o título “{args.titulo}” em {args.dia.strftime('%d/%m/%Y')}.")
+    days = scheduling.expand_recurrence(args.dia, args.recorrencia, args.ocorrencias)
+    all_warnings, all_unverified = [], []
+    for occ_day in days:
+        dup = calendar_sync._find_duplicate_meeting(ctx.db, ctx.user, args.titulo, occ_day, args.inicio)
+        if dup is not None:
+            raise ToolError(f"Já existe uma reunião aberta com o título “{args.titulo}” em {occ_day.strftime('%d/%m/%Y')}.")
+        start_dt = datetime.combine(occ_day, args.inicio, ZONE)
+        end_dt = start_dt + timedelta(minutes=args.duracao_minutos)
+        avail = scheduling.check_availability(
+            ctx.db, ctx.settings, ctx.user,
+            participant_user_ids=args.participantes_internos,
+            external_emails=args.participantes_externos,
+            start_dt=start_dt, end_dt=end_dt, room_name=args.local,
+            is_supplier_meeting=bool(args.fornecedor_id),
+            check_graph=args.sincronizar_outlook,
+        )
+        if not avail["disponivel_para_todos"]:
+            sug = scheduling.find_common_slots(
+                ctx.db, ctx.settings, ctx.user,
+                participant_user_ids=args.participantes_internos,
+                external_emails=args.participantes_externos,
+                start_day=occ_day, end_day=occ_day + timedelta(days=4),
+                duration_minutes=args.duracao_minutos, room_name=args.local,
+                is_supplier_meeting=bool(args.fornecedor_id), limit=4,
+            )
+            reasons = "; ".join(f"{c['pessoa']}: {c['detalhe']}" for c in avail["conflitos"][:4])
+            sug_txt = ", ".join(f"{s['dia']} {s['inicio']}–{s['fim']}" for s in sug["horarios_sugeridos"][:3])
+            raise ToolError(
+                f"Conflito de agenda em {occ_day.strftime('%d/%m/%Y')}: {reasons}"
+                + (f". Sugestões livres: {sug_txt}" if sug_txt else "")
+            )
+        if not args.permitir_agenda_nao_verificada and not avail["todas_agendas_verificadas"]:
+            missing = ", ".join(f"{u['pessoa']} ({u['motivo']})" for u in avail["agendas_nao_verificadas"])
+            raise ToolError(f"Agendas externas não puderam ser verificadas: {missing}")
+        all_warnings.extend(w["detalhe"] for w in avail["avisos"])
+        for u in avail["agendas_nao_verificadas"]:
+            if u["pessoa"] not in all_unverified:
+                all_unverified.append(u["pessoa"])
+
     end_t = (datetime.combine(args.dia, args.inicio) + timedelta(minutes=args.duracao_minutos)).strftime("%H:%M")
     sync_note = " + sincronização no Outlook" + (" (com link do Teams se suportado)" if args.teams else "") if args.sincronizar_outlook and calendar_sync._has_calendar_write(ctx) else ""
+    rec_note = f" ({args.recorrencia}, {len(days)}x)" if len(days) > 1 else ""
+    unv_note = f"\nAgendas sem verificação externa: {', '.join(all_unverified)}" if all_unverified else ""
+    warn_note = f"\nAvisos: {'; '.join(dict.fromkeys(all_warnings))}" if all_warnings else ""
     return (
-        f"Agendar reunião “{args.titulo}” em {args.dia.strftime('%d/%m/%Y')}, {args.inicio.strftime('%H:%M')}–{end_t}"
+        f"Agendar reunião “{args.titulo}” em {args.dia.strftime('%d/%m/%Y')}, {args.inicio.strftime('%H:%M')}–{end_t}{rec_note}"
         + (f", com {', '.join(names)}" if names else "")
+        + (f" · local/sala: {args.local}" if args.local else "")
         + (f" · fornecedor {supplier.name}" if supplier else "")
         + sync_note
         + (f"\nPauta: {args.pauta}" if args.pauta else "")
+        + unv_note
+        + warn_note
     )
 
 
@@ -1187,6 +1234,10 @@ def schedule_meeting_tool(ctx, args: ScheduleMeetingArgs):
         pauta=args.pauta,
         sincronizar_outlook=args.sincronizar_outlook,
         teams=args.teams,
+        recorrencia=args.recorrencia,
+        ocorrencias=args.ocorrencias,
+        permitir_agenda_nao_verificada=args.permitir_agenda_nao_verificada,
+        action_id=ctx.action_id,
     )
 
 

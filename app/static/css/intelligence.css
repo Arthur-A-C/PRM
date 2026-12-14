@@ -133,3 +133,15 @@ html:root .intel .intel-mem-info { display: grid; gap: .15rem; min-width: 0; }
 html:root .intel .intel-mem-cat { color: var(--cc-primary); font-size: .7rem; font-weight: 700; text-transform: uppercase; }
 html:root .intel .intel-mem-info p { margin: 0; color: var(--cc-ink-2); font-size: .82rem; overflow-wrap: anywhere; }
 html:root .intel .intel-mem-del { flex: none; padding: .25rem .55rem; border: 1px solid var(--cc-line-strong); border-radius: 6px; background: var(--cc-surface); color: var(--cc-alert); font-size: .74rem; font-weight: 600; cursor: pointer; }
+
+/* Mensagens proativas na tela única */
+html:root .intel .intel-proactive { max-width: 52rem; margin: 0 auto 1rem; padding: .75rem .9rem; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-surface-2); }
+html:root .intel .intel-proactive[hidden] { display: none; }
+html:root .intel .intel-proactive-head { margin-bottom: .5rem; font-size: .82rem; color: var(--cc-ink-2); }
+html:root .intel .intel-proactive-list { display: grid; gap: .5rem; }
+html:root .intel .intel-proactive-card { display: grid; gap: .35rem; padding: .65rem .8rem; border: 1px solid var(--cc-line); border-left: 3px solid var(--cc-primary); border-radius: 8px; background: var(--cc-surface); }
+html:root .intel .intel-proactive-card.is-alta { border-left-color: var(--cc-warn); }
+html:root .intel .intel-proactive-title { font-weight: 650; font-size: .86rem; color: var(--cc-ink); }
+html:root .intel .intel-proactive-msg { margin: 0; font-size: .82rem; color: var(--cc-ink-2); line-height: 1.45; }
+html:root .intel .intel-proactive-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .2rem; }
+html:root .intel .intel-proactive-actions a.intel-btn { text-decoration: none; display: inline-flex; align-items: center; }

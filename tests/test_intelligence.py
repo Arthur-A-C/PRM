@@ -374,13 +374,15 @@ def test_migration_matches_models(world):
         table.create(fresh)
     modules = []
     for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation",
-                 "20261212_0030_intelligence_memory_and_calendar_sync"):
+                 "20261212_0030_intelligence_memory_and_calendar_sync",
+                 "20261214_0031_intelligence_proactive_and_scheduling"):
         spec = importlib.util.spec_from_file_location(name, Path(f"migrations/versions/{name}.py"))
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         modules.append(module)
     assert modules[0].down_revision == "20261126_0027"
     assert modules[1].down_revision == modules[0].revision
     assert modules[2].down_revision == modules[1].revision
+    assert modules[3].down_revision == modules[2].revision
     with fresh.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             for module in modules:

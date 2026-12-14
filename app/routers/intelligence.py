@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.dependencies import AppSettings, CurrentAuth, DbSession
 from app.services.access import MANAGERS
-from app.services.intelligence import engine, files as file_store, memory as memory_store, microsoft, providers, usage
+from app.services.intelligence import engine, files as file_store, memory as memory_store, microsoft, proactive as proactive_service, providers, usage
 from app.services.intelligence.tools import ZONE
 from app.services.security import secrets_match
 
@@ -61,6 +61,7 @@ def config(auth: CurrentAuth, db: DbSession, settings: AppSettings):
                       "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.vtt"},
             "usage_today": {"perguntas": today["perguntas"], "custo_usd": today["custo_usd"]},
             "memories_count": memory_store.count_memories(db, auth.user),
+            "proactive_count": len(proactive_service.list_active_events(db, auth.user, limit=20)),
             "microsoft": microsoft.status(db, settings, auth.user),
             "integrations": {"outlook": True, "calendar": True, "teams": True, "whatsapp": False, "n8n": settings.intelligence_automation_enabled}}
 
@@ -234,3 +235,38 @@ def delete_memory(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession):
         raise HTTPException(404, str(exc)) from exc
     db.commit()
     return result
+
+
+# ------------------------------------------------------------------------------------------------ Inteligência proativa
+
+class SnoozeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minutos: int = Field(default=60, ge=5, le=1440)
+
+
+@router.get("/proactive")
+def proactive_list(auth: CurrentAuth, db: DbSession, settings: AppSettings, atualizar: bool = True):
+    if atualizar:
+        proactive_service.run_for_user(db, settings, auth.user, check_outlook=True)
+        db.commit()
+    return {"items": proactive_service.list_active_events(db, auth.user, limit=15)}
+
+
+@router.post("/proactive/{identifier}/dismiss", dependencies=WRITE)
+def proactive_dismiss(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession):
+    try:
+        res = proactive_service.dismiss_event(db, auth.user, identifier)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    db.commit()
+    return res
+
+
+@router.post("/proactive/{identifier}/snooze", dependencies=WRITE)
+def proactive_snooze(identifier: uuid.UUID, body: SnoozeInput, auth: CurrentAuth, db: DbSession):
+    try:
+        res = proactive_service.snooze_event(db, auth.user, identifier, minutes=body.minutos)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    db.commit()
+    return res

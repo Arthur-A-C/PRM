@@ -87,7 +87,15 @@
   const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa",
     atualizar_tarefa: "Atualizar tarefa", concluir_tarefa: "Concluir tarefa", outlook_enviar_email: "Enviar e-mail",
     outlook_responder_email: "Responder e-mail", calendario_criar: "Criar compromisso", calendario_atualizar: "Alterar compromisso",
-    contatos_criar: "Cadastrar contato", agendar_reuniao: "Agendar reunião", remarcar_ou_cancelar_reuniao: "Reunião (remarcar/cancelar)"};
+    contatos_criar: "Cadastrar contato", agendar_reuniao: "Agendar reunião", remarcar_ou_cancelar_reuniao: "Reunião (remarcar/cancelar)",
+    cadastrar_fornecedor: "Cadastrar fornecedor", editar_fornecedor: "Editar fornecedor",
+    atualizar_ficha_comercial_fornecedor: "Atualizar ficha comercial", gerenciar_contato_fornecedor: "Gerenciar contato",
+    gerenciar_tarefa_fornecedor: "Tarefa de fornecedor", atualizar_etapa_ou_responsavel_fornecedor: "Etapa / responsável",
+    avaliar_ou_aprovar_fornecedor: "Avaliação / aprovação", arquivar_ou_restaurar_fornecedor: "Arquivar / restaurar",
+    organizar_documento_fornecedor: "Organizar documento", vincular_tarefa_planner_fornecedor: "Vincular tarefa",
+    revisar_par_concorrencia: "Revisar par", iniciar_coleta_scraping: "Iniciar coleta",
+    iniciar_lote_datasheets: "Gerar datasheets", adicionar_anotacao_pauta: "Anotação na Pauta",
+    comentar_tarefa_planner: "Comentar no Planner", revisar_card_planner: "Revisar card"};
   let pendingFiles = [];
   const attachBox = $("[data-intel-attachments]"), fileInput = $("[data-intel-file]");
   function paintFiles() {
@@ -291,6 +299,45 @@
     try { await api("/microsoft/disconnect", {method: "POST"}); paintMicrosoft(await api("/microsoft/status")); } catch (e) { say(e.message, "error"); }
   };
   $("[data-intel-toggle]").onclick = () => root.classList.toggle("is-side-open");
+  const proBox = $("[data-intel-proactive]");
+  async function loadProactive() {
+    if (!proBox) return;
+    try {
+      const data = await api("/proactive?atualizar=true");
+      proBox.replaceChildren();
+      if (!data.items || !data.items.length) { proBox.hidden = true; return; }
+      proBox.hidden = false;
+      const head = el("div", "intel-proactive-head");
+      head.append(el("strong", null, `Acontecimentos e avisos (${data.items.length})`));
+      proBox.append(head);
+      const list = el("div", "intel-proactive-list");
+      data.items.forEach(ev => {
+        const cardNode = el("article", "intel-proactive-card is-" + (ev.prioridade || "normal"));
+        const titleRow = el("div", "intel-proactive-top");
+        titleRow.append(el("span", "intel-proactive-title", ev.titulo));
+        cardNode.append(titleRow, el("p", "intel-proactive-msg", ev.mensagem));
+        const bar = el("div", "intel-proactive-actions");
+        (ev.acoes || []).forEach(act => {
+          if (act.prompt) {
+            const b = el("button", "intel-btn is-primary", act.label); b.type = "button";
+            b.onclick = () => send(act.prompt);
+            bar.append(b);
+          } else if (act.href && /^\/(?!\/)/.test(act.href)) {
+            const a = el("a", "intel-btn", act.label); a.href = act.href;
+            bar.append(a);
+          }
+        });
+        const snooze = el("button", "intel-btn", "Lembrar depois"); snooze.type = "button";
+        snooze.onclick = async () => { await api(`/proactive/${ev.id}/snooze`, {method: "POST", body: JSON.stringify({minutos: 60})}); cardNode.remove(); if (!list.childElementCount) proBox.hidden = true; };
+        const dismiss = el("button", "intel-btn", "Dispensar"); dismiss.type = "button";
+        dismiss.onclick = async () => { await api(`/proactive/${ev.id}/dismiss`, {method: "POST"}); cardNode.remove(); if (!list.childElementCount) proBox.hidden = true; };
+        bar.append(snooze, dismiss);
+        cardNode.append(bar);
+        list.append(cardNode);
+      });
+      proBox.append(list);
+    } catch (_) { /* mantém chat utilizável mesmo se atualização proativa falhar */ }
+  }
   const memBtn = $("[data-intel-mem-open]"), memDialog = $("[data-intel-mem-dialog]"), memList = $("[data-intel-mem-list]");
   const updateMemCount = n => { if (memBtn) memBtn.textContent = `Minha memória (${n})`; };
   async function loadMemories() {
@@ -343,5 +390,6 @@
       if (!config.configured) say("A IA ainda não foi configurada pelo administrador (chave da API ou modelo). As conversas ficam salvas, mas não haverá resposta.", "warn");
     } catch (error) { say(error.message, "error"); }
     loadList();
+    loadProactive();
   })();
 })();

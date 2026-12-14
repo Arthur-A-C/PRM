@@ -160,6 +160,7 @@ class PlannerItemInput(Closed):
     timezone: str = "America/Sao_Paulo"
     no_deadline_accepted: bool = False
     origin: Literal["planner", "supplier"] = "planner"
+    allow_conflict: bool = False
     _zone = field_validator("timezone")(MeetingInput.valid_zone.__func__)
 
     @field_validator("time")
@@ -184,6 +185,7 @@ class ScheduleInput(Closed):
     status: Literal["todo", "done", "cancelled"] = "todo"
     timezone: str = "America/Sao_Paulo"
     reason: str = Field(min_length=3, max_length=1000)
+    allow_conflict: bool = False
     _zone = field_validator("timezone")(MeetingInput.valid_zone.__func__)
 
 
@@ -421,22 +423,28 @@ def player(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession, settings: Ap
 
 @router.post("/items", dependencies=[Write])
 def create_item(payload: PlannerItemInput, auth: CurrentAuth, db: DbSession, settings: Settings = Depends(get_settings)):
+    active_settings = settings if isinstance(settings, Settings) else get_settings()
+    if payload.type == "meeting" and payload.time:
+        from app.services.intelligence.scheduling import check_planner_meeting_conflicts
+        check_planner_meeting_conflicts(db, active_settings, auth.user, payload)
     result = planner_hub.create_item(db, auth.user, payload)
     db.commit()
     if payload.type == "meeting" and result.get("meeting_id"):
         from app.services.intelligence.calendar_sync import sync_planner_meeting_if_connected
-        active_settings = settings if isinstance(settings, Settings) else get_settings()
         sync_planner_meeting_if_connected(db, active_settings, auth.user, result["meeting_id"], action="upsert")
     return result
 
 
 @router.patch("/meetings/{identifier}/schedule", dependencies=[Write])
 def schedule(identifier: uuid.UUID, payload: ScheduleInput, auth: CurrentAuth, db: DbSession, settings: Settings = Depends(get_settings)):
+    active_settings = settings if isinstance(settings, Settings) else get_settings()
     meeting = get_meeting(db, auth.user, identifier, lock=True)
+    if payload.status != "cancelled" and payload.time:
+        from app.services.intelligence.scheduling import check_planner_meeting_conflicts
+        check_planner_meeting_conflicts(db, active_settings, auth.user, payload, ignore_meeting_id=meeting.id)
     result = planner_hub.reschedule(db, auth.user, meeting, payload)
     db.commit()
     from app.services.intelligence.calendar_sync import sync_planner_meeting_if_connected
-    active_settings = settings if isinstance(settings, Settings) else get_settings()
     sync_planner_meeting_if_connected(
         db, active_settings, auth.user, meeting.id,
         action="cancel" if payload.status == "cancelled" else "upsert",

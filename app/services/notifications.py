@@ -133,7 +133,15 @@ def stamp(db, user):
     row = db.execute(select(func.count(), func.count().filter(ActivityAlert.resolved.is_(True)), func.count().filter(ActivityAlert.read_at.is_(None)),
                             func.max(ActivityAlert.created_at), func.max(ActivityAlert.updated_at))
                      .where(ActivityAlert.recipient_id == user.id, ActivityAlert.organization_id == user.organization_id)).one()
-    return hashlib.sha1("|".join(str(v) for v in row).encode()).hexdigest()[:16]
+    parts = [str(v) for v in row]
+    if inspect(db.connection()).has_table("intelligence_events"):
+        from app.models.intelligence import IntelligenceEvent
+        pro = db.execute(select(func.count(), func.count().filter(IntelligenceEvent.read_at.is_(None)),
+                                func.max(IntelligenceEvent.updated_at))
+                         .where(IntelligenceEvent.user_id == user.id, IntelligenceEvent.organization_id == user.organization_id,
+                                IntelligenceEvent.status.in_(("pendente", "adiado")))).one()
+        parts.extend(str(v) for v in pro)
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
 
 def when_text(activity):
@@ -254,6 +262,37 @@ def entries(db, user):
                        "tone": "alert" if lead.kind in {"overdue", "cancelled"} else "warn" if lead.kind in {"starts_soon", "today", "review"} else "info",
                        **described(), "_unread_ids": [a.id for a in unread]})
     output.sort(key=lambda e: e["at"], reverse=True)
+    if inspect(db.connection()).has_table("intelligence_events"):
+        from app.models.intelligence import IntelligenceEvent
+        now = datetime.now(timezone.utc)
+        for ev in db.scalars(select(IntelligenceEvent).where(
+                IntelligenceEvent.user_id == user.id,
+                IntelligenceEvent.organization_id == user.organization_id,
+                IntelligenceEvent.status.in_(("pendente", "adiado")),
+        ).order_by(IntelligenceEvent.created_at.desc()).limit(30)):
+            if ev.status == "adiado" and ev.snooze_until and aware(ev.snooze_until) > now:
+                continue
+            unread_flag = ev.read_at is None
+            output.append({
+                "key": f"p:{ev.id}",
+                "id": str(ev.id),
+                "kind": ev.event_type,
+                "label": "Proativo",
+                "at": aware(ev.created_at).isoformat(),
+                "unread": unread_flag,
+                "resolved": False,
+                "toast": unread_flag and ev.priority == "alta",
+                "tone": "alert" if ev.priority == "alta" else "info",
+                "title": ev.title,
+                "text": ev.message,
+                "icon": "sparkle",
+                "category": "PRM Intelligence",
+                "url": ev.source_link or "/intelligence",
+                "priority": ev.priority,
+                "_unread_ids": [],
+                "_unread_proactive_id": ev.id if unread_flag else None,
+            })
+        output.sort(key=lambda e: e["at"], reverse=True)
     return output
 
 
@@ -272,6 +311,21 @@ def mark_read(db, user, key, now=None):
         target = uuid.UUID(raw)
     except ValueError:
         raise HTTPException(404, "Notificação não encontrada")
+    if kind == "p":
+        if not inspect(db.connection()).has_table("intelligence_events"):
+            raise HTTPException(404, "Notificação não encontrada")
+        from app.models.intelligence import IntelligenceEvent
+        ev = db.scalar(select(IntelligenceEvent).where(
+            IntelligenceEvent.id == target,
+            IntelligenceEvent.user_id == user.id,
+            IntelligenceEvent.organization_id == user.organization_id,
+        ))
+        if ev is None:
+            raise HTTPException(404, "Notificação não encontrada")
+        if ev.read_at is None:
+            ev.read_at = now or datetime.now(timezone.utc)
+            return 1
+        return 0
     column = {"a": ActivityAlert.activity_id, "t": ActivityAlert.supplier_task_id}.get(kind)
     if column is None:
         raise HTTPException(404, "Notificação não encontrada")
@@ -283,9 +337,18 @@ def mark_read(db, user, key, now=None):
 
 
 def mark_all_read(db, user, now=None):
-    ids = [i for e in entries(db, user) for i in e["_unread_ids"]]
-    if not ids:
-        return 0
-    result = db.execute(update(ActivityAlert).where(ActivityAlert.id.in_(ids), ActivityAlert.recipient_id == user.id,
-                                                    ActivityAlert.read_at.is_(None)).values(read_at=now or datetime.now(timezone.utc)))
-    return result.rowcount or 0
+    all_items = entries(db, user)
+    ids = [i for e in all_items for i in e["_unread_ids"]]
+    pro_ids = [e["_unread_proactive_id"] for e in all_items if e.get("_unread_proactive_id")]
+    count = 0
+    ts = now or datetime.now(timezone.utc)
+    if ids:
+        result = db.execute(update(ActivityAlert).where(ActivityAlert.id.in_(ids), ActivityAlert.recipient_id == user.id,
+                                                        ActivityAlert.read_at.is_(None)).values(read_at=ts))
+        count += result.rowcount or 0
+    if pro_ids and inspect(db.connection()).has_table("intelligence_events"):
+        from app.models.intelligence import IntelligenceEvent
+        res_p = db.execute(update(IntelligenceEvent).where(IntelligenceEvent.id.in_(pro_ids), IntelligenceEvent.user_id == user.id,
+                                                           IntelligenceEvent.read_at.is_(None)).values(read_at=ts))
+        count += res_p.rowcount or 0
+    return count

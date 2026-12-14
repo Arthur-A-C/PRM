@@ -49,6 +49,25 @@ def supplier_task_alerts(engine):
 
 
 _last_retention = 0.0
+_last_proactive = 0.0
+
+
+def intelligence_proactive(engine, settings):
+    """Monitoramento proativo determinístico do PRM Intelligence, no máximo no intervalo configurado."""
+    global _last_proactive
+    interval = getattr(settings, "intelligence_proactive_interval_seconds", 300)
+    if not getattr(settings, "intelligence_proactive_enabled", True) or time.time() - _last_proactive < interval:
+        return
+    _last_proactive = time.time()
+    try:
+        if inspect(engine).has_table("intelligence_events"):
+            from app.services.intelligence.proactive import run_cycle
+            with Session(engine) as db:
+                stats = run_cycle(db, settings, check_outlook=False)
+            if stats.get("created"):
+                print(f"PRM Intelligence, proativo: {stats}", flush=True)
+    except Exception as exc:
+        print(f"PRM Intelligence, proativo: {type(exc).__name__}", flush=True)
 
 
 def intelligence_retention(engine, settings):
@@ -86,6 +105,7 @@ def main():
                     supplier_followups(engine, settings)
                     supplier_task_alerts(engine)
                     weekly_agenda_drafts(engine, settings)
+                    intelligence_proactive(engine, settings)
                     intelligence_retention(engine, settings)
                 else:
                     for stage in (["analysis", "cards"] if args.stage == "text" else [args.stage]):

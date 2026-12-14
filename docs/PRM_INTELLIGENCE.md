@@ -211,20 +211,68 @@ Permissões delegadas configuradas no app **`PRM Intelligence - DEV`**:
 
 ## 12. Testes e verificação
 
-- **Suíte direcionada (11/12/2026, em contêiner isolado):**
-  - `tests/test_intelligence.py`, `tests/test_intelligence_fase1b.py`, `tests/test_intelligence_fase2.py`, `tests/test_supplier_followups.py`, `tests/test_planner_hub.py`: **65 aprovados, 0 falhas**, 1 ignorado (`test_daily_limit_holds_under_concurrent_requests` exige PostgreSQL via `PRM_TEST_POSTGRES_URL`).
-  - `tests/test_supplier_followups.py::test_waiting_reply_creates_single_followup_and_reply_completes` estabilizado para não depender da duração da suíte completa.
-  - Migrações `0028` → `0029` → `0030` validadas (upgrade, conferência coluna a coluna com `INTELLIGENCE_MODELS` e downgrade limpo).
+- **Suíte direcionada Fase 3 (14/12/2026, em contêiner isolado):**
+  - `tests/test_intelligence.py`, `tests/test_intelligence_fase1b.py`, `tests/test_intelligence_fase2.py`, `tests/test_intelligence_fase3.py`, `tests/test_supplier_followups.py`, `tests/test_planner_hub.py`, `tests/test_meeting_pipeline.py`: **103 aprovados, 0 falhas, 3 ignorados** (`test_daily_limit_holds_under_concurrent_requests` exige `PRM_TEST_POSTGRES_URL`; 2 testes de `test_meeting_pipeline.py` dependem de fixture privada de áudio não distribuída).
+  - Cobertura adicionada na Fase 3 (`tests/test_intelligence_fase3.py`): controle completo de fornecedores (validação estrita de CNPJ, detecção de duplicidade, edição antes → depois, contatos, ficha comercial, aprovação com isolamento por cargo), busca técnica em catálogos refinados e ferramentas dos módulos operacionais, seleção dinâmica de capacidades e métricas por categoria (`por_categoria`), motor proativo determinístico (deduplicação, descanso, agrupamento no sino de notificações, dispensa/adiamento e disparo no chat) e os 14 cenários de agenda e prevenção de conflitos (participante ocupado, todos livres, agenda externa inacessível, horário de almoço, férias/ausência, reuniões recorrentes RRULE, fuso horário, concorrência via `IntelligenceScheduleHold`, remarcação/cancelamento, falha no Microsoft Graph sem falso positivo, idempotência/duplicidade, conflito criado externamente com aviso ao organizador, privacidade livre/ocupado e bloqueio HTTP 409 nas rotas do Planner).
+  - Migrações `0028` → `0029` → `0030` → `0031` validadas via `test_migration_matches_models` (incluindo `intelligence_events`, `intelligence_user_preferences` e `intelligence_schedule_holds`).
+- **Suíte direcionada Fase 2 (11/12/2026):** **65 aprovados, 0 falhas**, 1 ignorado.
 - **Homologação real Fase 1:** 14/14 verificações aprovadas com `claude-haiku-5-5` em `prm-kaue`.
-- **Suíte completa preexistente:** mantém apenas as 14 falhas documentadas anteriormente fora do escopo do PRM Intelligence (títulos antigos de dashboard, `/cards`, CSS de sistema, parser que grava em `/src` somente leitura, migração 0015 isolada).
+- **Suíte completa preexistente:** mantém apenas as 14 falhas documentadas anteriormente fora do escopo do PRM Intelligence.
 
 ---
 
-## 13. Próximos passos
+## 13. Fase 3 — Controle completo do PRM, inteligência proativa e agenda executiva
 
-1. **Validação real do Microsoft Graph (usuário):** testar o botão **Conectar Microsoft** em `https://192.168.0.199` com a conta Outlook pessoal; caso o Entra ID recuse `https://192.168.0.199/...`, aplicar a solução de subdomínio DNS + TLS descrita na seção 5.4.
-2. **Testar ferramentas Outlook e Calendário no ambiente real:** listar/ler/responder e-mails, disponibilidade, agendar reunião no Planner + Outlook e remarcar/cancelar.
-3. **Subir e testar o n8n interno (após autorização):** preencher `.env.n8n`, subir `docker/compose.n8n.yaml`, gerar tokens com `scripts/intelligence_service_token.py`, importar os 6 workflows, ativar `PRM_INTELLIGENCE_AUTOMATION_ENABLED=true` e testar um workflow por vez mantendo comunicações externas desligadas.
-4. **Migração Microsoft para tenant corporativo e Teams automático:** quando autorizado pela empresa, migrar o app para o tenant corporativo, habilitar links do Teams nas reuniões e conceder permissões/política de transcrições.
-5. **WhatsApp Business:** após verificação empresarial na Meta e autorização do número, implementar webhook + ferramentas de leitura/rascunho com confirmação.
-6. **Otimização contínua:** monitorar `/api/v1/intelligence/usage` e cache de prompt para manter custo médio próximo de US$ 0,001/pergunta.
+### 13.1 Arquitetura expansível e seleção dinâmica (`app/services/intelligence/capabilities.py`)
+- Catálogo centralizado (`all_tools`) unindo os módulos do PRM sem enviar dezenas de schemas ao `claude-haiku-5-5` em toda mensagem.
+- `select_tools_for_turn` mantém as ferramentas essenciais (`CORE_ALWAYS`), preserva ordem estável (cache de prefixo Anthropic), pontua até 3 domínios relevantes (`fornecedores_write`, `produtos_catalogos`, `planner_tarefas`, `agenda_reunioes`, `outlook_contatos`, `gerencial`, `operacoes_lojas`, `proativo`) respeitando `PRM_INTELLIGENCE_MAX_SELECTED_TOOLS` (padrão `24`) e oculta domínios/ferramentas restritos de quem não é gestor/desenvolvedor (`MANAGER_ONLY_DOMAINS`, `MANAGER_ONLY_TOOLS`).
+- Todas as operações passam exclusivamente pelos serviços e regras de permissão/validação existentes no PRM (sem SQL livre, sem comandos de sistema, sem chamadas arbitrárias).
+
+### 13.2 Matriz de Capacidades do PRM (`capability_matrix()`)
+
+| Módulo | Funcionalidade | Serviço / Rota PRM | Permissões | Ferramentas da IA | Confirmação | Status |
+|---|---|---|---|---|---|---|
+| **Fornecedores** | Busca, detalhe, histórico e duplicatas | `routers.suppliers` | Todos (escopo por cargo) | `buscar_fornecedores`, `consultar_fornecedor`, `consultar_interacoes`, `detectar_duplicatas_fornecedor` | Não (leitura) | Implementado e testado |
+| **Fornecedores** | Cadastro e edição completa (razão social, nome fantasia, CNPJ, endereço, e-mail, telefone, site, responsável, condições comerciais) | `routers.suppliers.create` / `update` | Todos (escopo por cargo) | `cadastrar_fornecedor`, `editar_fornecedor` | **Sempre** (`always_confirm=True`, diff `antes → depois`) | Implementado e testado |
+| **Fornecedores** | Ficha comercial, contatos, tarefas internas, documentos, etapa, score, interações, aprovação e arquivamento | `routers.suppliers.*` | Todos (aprovação/score/exclusivos respeitam `access.py`) | `atualizar_ficha_comercial_fornecedor`, `gerenciar_contato_fornecedor`, `gerenciar_tarefa_fornecedor`, `atualizar_etapa_ou_responsavel_fornecedor`, `alterar_score_fornecedor`, `registrar_interacao`, `avaliar_ou_aprovar_fornecedor`, `arquivar_ou_restaurar_fornecedor`, `organizar_documento_fornecedor`, `vincular_tarefa_planner_fornecedor` | Sim (`always_confirm=True` em etapa/aprovação/arquivamento) | Implementado e testado |
+| **Produtos e Catálogos** | Pesquisa técnica multiatributo em `RefinedCatalogItem`, detalhes, catálogo completo, comparação e qualidade | `refined_catalog_database` / `catalog_quality` | Todos (custo/preço interno restrito a gestor) | `buscar_produtos_tecnicos`, `consultar_detalhe_produto`, `buscar_produtos`, `consultar_catalogo`, `comparar_produtos`, `consultar_qualidade_catalogo` | Não (leitura) | Implementado e testado |
+| **Comparador de Catálogos** | Pares com concorrentes, lacunas/oportunidades e revisão humana | `routers.catalog_comparison` | Todos (revisão só gestor) | `comparar_com_concorrencia`, `consultar_oportunidades_concorrencia`, `revisar_par_concorrencia` | Leitura: Não · Revisão: **Sempre** | Implementado e testado |
+| **Planner e Tarefas** | Criação, atualização, conclusão, comentários e revisão de cards | `planner_hub` / `routers.meetings` | Todos (atribuir terceiros/revisar só gestor) | `consultar_tarefas`, `criar_tarefa`, `atualizar_tarefa`, `concluir_tarefa`, `comentar_tarefa_planner`, `revisar_card_planner` | Escritas: Sim | Implementado e testado |
+| **Agendas e Reuniões** | Disponibilidade multicamadas, sugestões de horários livres, preferências individuais, ausências/férias, locks de concorrência (`IntelligenceScheduleHold`), sincronização Outlook/Teams bidirecional e bloqueio 409 no Planner | `scheduling.py` / `calendar_sync.py` / `routers.meetings` | Todos (livre/ocupado sem expor títulos privados) | `verificar_disponibilidade`, `sugerir_horarios_reuniao`, `consultar_preferencias_agenda`, `configurar_preferencias_agenda`, `registrar_ausencia_agenda`, `agendar_reuniao`, `remarcar_ou_cancelar_reuniao`, `sincronizar_calendario`, `consultar_reunioes_prm` | Agendar/Alterar/Remover: **Sempre** | Offline verificado (14 cenários); Outlook/Teams real aguarda OAuth e tenant corporativo |
+| **Transcrições e Atas (Teams)** | Leitura e estruturação de `.vtt`/texto (decisões, responsáveis, prazos e propostas de ações) | `teams_transcripts.py` / `meeting_transcripts` | Todos (escopo da reunião) | `analisar_transcricao_reuniao` | Não (análise; gravações exigem card) | Chat pronto; coleta automática aguarda tenant corporativo |
+| **Outlook e Contatos** | Leitura de e-mails/conversas, envio/resposta, busca e criação de contatos | `microsoft.py` (Microsoft Graph) | Todos (conta própria OAuth PKCE) | `outlook_listar_emails`, `outlook_ler_email`, `outlook_ler_conversa`, `outlook_enviar_email`, `outlook_responder_email`, `contatos_listar`, `contatos_criar` | Envio/Resposta/Cadastro: **Sempre** | Implementado; aguarda login real em produção |
+| **Gerencial e Pauta Semanal** | Atividades individuais, resumo da equipe, comparação entre períodos, negociações paradas, Pauta Semanal | `tools.py` / `routers.weekly_agenda` | Gestor / Desenvolvedor | `consultar_atividades_funcionario`, `resumo_equipe`, `comparar_periodos_comerciais`, `negociacoes_paradas`, `consultar_pauta_semanal`, `adicionar_anotacao_pauta` | Leitura: Não · Anotação: Sim | Implementado e testado |
+| **Radar, Scraping e Datasheets** | Radar de produtos, fontes concorrentes, disparo de coleta, lotes de datasheets e digitalização | `product_radar` / `commercial_flow` / `datasheet_batches` / `operations` | Radar: Todos · Coleta/Lotes/Ops: Gestor | `consultar_radar_produtos`, `consultar_concorrentes_scraping`, `iniciar_coleta_scraping`, `consultar_lotes_datasheets`, `iniciar_lote_datasheets`, `consultar_operacoes_digitalizacao` | Disparos: **Sempre** | Implementado e testado |
+| **Lojas e Exportações** | Status WooCommerce/WordPress, histórico de cadastros/remoções e jobs de exportação | `store_*` / `data_exports` | Lojas: Gestor · Exportações: Todos | `consultar_status_lojas`, `consultar_cadastros_lojas`, `consultar_remocoes_lojas`, `consultar_exportacoes` | Não (leitura) | Implementado e testado |
+| **Proativo, Notificações e Memória** | Central de notificações do PRM + feed de eventos proativos no chat + memória persistente por usuário | `proactive.py` / `notifications.py` / `memory.py` | Isolado por usuário (`user_id`) | `consultar_notificacoes`, `consultar_avisos_proativos`, `gerenciar_aviso_proativo`, `salvar_memoria`, `consultar_memorias`, `esquecer_memoria` | Não (memória/preferência própria) | Implementado e testado |
+| **n8n e WhatsApp Business** | Orquestração por webhooks assinados e blueprint Meta Cloud API + Coexistence | `intelligence_automation.py` / `docs` | Token por escopo / Meta Business | Endpoints `/api/v1/intelligence-automation/*` | Entrega interna controlada | Desligado (`active: false`); WhatsApp documentado |
+
+### 13.3 Inteligência proativa orientada a eventos (`proactive.py` + interface única)
+- **Motor determinístico (custo zero de IA na detecção):** varredura incremental em `worker-alerts` (`scripts/meeting_worker.py` estágio `alerts`) + gatilho on-demand em `/api/v1/intelligence/proactive`.
+- Detecta automaticamente por usuário: tarefas do Planner atrasadas, reuniões próximas (`meeting_soon` 45 min), conflitos entre reuniões (`meeting_conflict`), convites recusados (`meeting_declined`), respostas novas no Outlook (`outlook_reply`, vinculando ao fornecedor conhecido), fornecedores quentes sem retorno e negociações paradas.
+- **Deduplicação e controle anti-ruído:** tabela `intelligence_events` (`dedup_key` único por usuário/categoria/estado ativo), severidade, horário comercial (`quiet_start`/`quiet_end`), limite diário, ações contextuais (`prompt` pré-montado para agir direto no chat) e endpoints `/proactive`, `/proactive/{id}/dismiss`, `/proactive/{id}/snooze`.
+- **Integração total com a interface única e o sino:** os avisos proativos aparecem como cartões na abertura do **PRM Intelligence** (com botão de ação rápida, adiar e dispensar) e também alimentam a central de notificações existente (`app/services/notifications.py`, prefixo `p:<id>`), sem criar nova tela no menu.
+
+### 13.4 Gestão inteligente de agendas e prevenção de conflitos (`scheduling.py` + `calendar_sync.py` + `routers/meetings.py`)
+- **Preferências individuais persistidas (`intelligence_user_preferences`):** horário de trabalho, início/fim do almoço, intervalo mínimo entre reuniões, preferência de horário com fornecedores, antecedência de lembrete, bloqueio de sexta à tarde, blocos de férias/ausência e fuso horário.
+- **Prevenção obrigatória no backend:** aplicada tanto nas ferramentas da IA (`agendar_reuniao`, `remarcar_ou_cancelar_reuniao`) quanto nas rotas normais do Planner (`POST /api/v1/meetings/items` e `POST /api/v1/meetings/{id}/schedule` com HTTP `409` caso exista choque e `allow_conflict=false`).
+- **Verificações executadas antes e imediatamente na confirmação:** atividades internas no PRM, recorrências RRULE (`expand_recurrence`), horário de trabalho, horário de almoço, intervalo mínimo, férias/ausências, disponibilidade da sala, e `calendar/getSchedule` no Microsoft Graph quando o usuário possui conta conectada (nunca considerando agenda externa inacessível como livre — exibe claramente o aviso na lista `limitações_agendas`).
+- **Concorrência e idempotência (`intelligence_schedule_holds`):** reserva temporária criada junto com o card de confirmação e liberada/confirmada na decisão (`engine.decide`), impedindo reservas simultâneas conflitantes; chave idempotente na sincronização com o Graph para evitar duplicação e falha explícita caso o Graph recuse antes de confirmar sucesso ao usuário.
+
+### 13.5 Consumo por categoria (`usage.py`)
+- `/api/v1/intelligence/usage` e o resumo no chat retornam `por_categoria` (`chat`, `documentos`, `proativo`, `automacoes`, `relatorios`, `reunioes`), mantendo `claude-haiku-5-5` com fallbacks desativados.
+
+---
+
+## 14. Próximos passos e dependências externas
+
+1. **Validação real do Microsoft Graph (usuário):**
+   - `PRM_INTELLIGENCE_MS_CLIENT_SECRET` já está preenchido e ativo no container de produção (`https://192.168.0.199`).
+   - Testar o botão **Conectar Microsoft** com a conta Outlook pessoal; caso o Microsoft Entra ID recuse a Redirect URI com IP (`https://192.168.0.199/api/v1/intelligence/microsoft/callback`), configurar DNS interno + certificado TLS (seção 5.4).
+   - Validar leitura/resposta de e-mails, detecção proativa de respostas reais e agendamento real no Outlook + sincronização de reuniões externas.
+2. **Migração para tenant corporativo Microsoft 365 (quando autorizado pela empresa):**
+   - Consultar disponibilidade livre/ocupado entre todos os funcionários/sócios no mesmo tenant (`calendar/getSchedule`).
+   - Geração automática de links do **Microsoft Teams** em todas as reuniões elegíveis (`isOnlineMeeting=true`).
+   - Permissões `OnlineMeetings.Read` / `OnlineMeetingTranscript.Read.All` + `CsApplicationAccessPolicy` para coleta automática de transcrições do Teams.
+3. **Subir e testar n8n interno (quando autorizado):** gerar tokens com `scripts/intelligence_service_token.py`, subir `docker/compose.n8n.yaml`, importar os workflows e ligar `PRM_INTELLIGENCE_AUTOMATION_ENABLED=true` mantendo comunicações externas desativadas inicialmente.
+4. **WhatsApp Business oficial (futuro):** após verificação do Portfólio Empresarial na Meta, configurar webhook assinado e ferramentas de consulta/rascunho com confirmação obrigatória.

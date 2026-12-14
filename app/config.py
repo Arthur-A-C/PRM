@@ -235,6 +235,10 @@ class Settings(BaseSettings):
     supplier_stalled_negotiation_days: int = Field(default=7, ge=1, le=90)
     # Endpoints de automação (n8n). Desligados por padrão; cada token age como um funcionário real.
     intelligence_automation_enabled: bool = False
+    # Motor proativo e seleção dinâmica de capacidades (Fase 3).
+    intelligence_proactive_enabled: bool = True
+    intelligence_proactive_interval_seconds: int = Field(default=300, ge=30, le=3600)
+    intelligence_max_selected_tools: int = Field(default=24, ge=8, le=60)
 
     @model_validator(mode="after")
     def _secure_cookie_in_production(self):

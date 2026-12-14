@@ -6,7 +6,7 @@ Cada linha pertence a uma organização e a um funcionário. As ações guardam 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -161,6 +161,80 @@ class IntelligenceCalendarLink(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_error: Mapped[str] = mapped_column(Text, default="")
 
 
+class IntelligenceEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Acontecimento proativo detectado pelo backend/integrações para um funcionário específico.
+
+    Deduplicado por ``(user_id, dedup_key)``; nunca compartilhado entre funcionários.
+    """
+    __tablename__ = "intelligence_events"
+    __table_args__ = (
+        Index("uq_intelligence_events_user_dedup", "user_id", "dedup_key", unique=True),
+        Index("ix_intelligence_events_user_status", "user_id", "status", "created_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(60), index=True)
+    dedup_key: Mapped[str] = mapped_column(String(200))
+    priority: Mapped[str] = mapped_column(String(20), default="normal")
+    status: Mapped[str] = mapped_column(String(20), default="pendente")  # pendente | adiado | dispensado | resolvido
+    snooze_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    title: Mapped[str] = mapped_column(String(240))
+    message: Mapped[str] = mapped_column(Text, default="")
+    source_kind: Mapped[str] = mapped_column(String(40), default="")
+    source_id: Mapped[str] = mapped_column(String(200), default="")
+    source_link: Mapped[str] = mapped_column(String(400), default="")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    suggested_actions: Mapped[list] = mapped_column(JSON, default=list)
+    ai_enriched: Mapped[bool] = mapped_column(Boolean, default=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IntelligenceUserPreference(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Preferências individuais de agenda, horários de trabalho, indisponibilidades e alertas proativos."""
+    __tablename__ = "intelligence_user_preferences"
+    __table_args__ = (Index("uq_intelligence_user_prefs_user", "user_id", unique=True),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    work_start: Mapped[str] = mapped_column(String(5), default="08:00")
+    work_end: Mapped[str] = mapped_column(String(5), default="18:00")
+    work_days: Mapped[list] = mapped_column(JSON, default=lambda: [0, 1, 2, 3, 4])
+    lunch_start: Mapped[str] = mapped_column(String(5), default="12:00")
+    lunch_end: Mapped[str] = mapped_column(String(5), default="13:00")
+    buffer_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    min_meeting_start: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    avoid_friday_afternoon: Mapped[bool] = mapped_column(Boolean, default=False)
+    preferred_supplier_period: Mapped[str] = mapped_column(String(20), default="")
+    meeting_reminder_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    timezone: Mapped[str] = mapped_column(String(64), default="America/Sao_Paulo")
+    unavailable_blocks: Mapped[list] = mapped_column(JSON, default=list)
+    proactive_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    quiet_hours_start: Mapped[str] = mapped_column(String(5), default="19:00")
+    quiet_hours_end: Mapped[str] = mapped_column(String(5), default="08:00")
+    max_daily_proactive: Mapped[int] = mapped_column(Integer, default=20)
+    digest_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    muted_event_types: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class IntelligenceScheduleHold(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Reserva temporária de horário (participante ou sala) para evitar conflito em agendamentos simultâneos."""
+    __tablename__ = "intelligence_schedule_holds"
+    __table_args__ = (Index("ix_intelligence_holds_window", "organization_id", "status", "start_at", "end_at"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    creator_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    participant_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    room_name: Mapped[str] = mapped_column(String(120), default="")
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    action_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | confirmed | released | expired
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 INTELLIGENCE_MODELS = (IntelligenceConversation, IntelligenceMessage, IntelligenceAction, IntelligenceFile,
                        IntelligenceExternalAccount, IntelligenceServiceToken, IntelligenceAutomationRun,
-                       IntelligenceMemory, IntelligenceCalendarLink)
+                       IntelligenceMemory, IntelligenceCalendarLink,
+                       IntelligenceEvent, IntelligenceUserPreference, IntelligenceScheduleHold)

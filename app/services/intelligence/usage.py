@@ -73,6 +73,7 @@ def report(db, organization_id, start, end, user_id=None):
     if user_id:
         query = query.where(IntelligenceMessage.user_id == user_id)
     rows = {}
+    categories = {}
     for message in db.scalars(query):
         entry = rows.setdefault(str(message.user_id), {"perguntas": 0, "respostas": 0, "custo_usd": 0.0, "sem_preco": 0, "modelos": {},
                                                        **{k: 0 for k in USAGE_KEYS}})
@@ -80,12 +81,19 @@ def report(db, organization_id, start, end, user_id=None):
             entry["perguntas"] += 1
             continue
         data = message.data or {}
+        cat = data.get("category") or "conversa"
+        c_entry = categories.setdefault(cat, {"respostas": 0, "custo_usd": 0.0, **{k: 0 for k in USAGE_KEYS}})
+        c_entry["respostas"] += 1
         entry["respostas"] += 1
         for key in USAGE_KEYS:
-            entry[key] += int((data.get("usage") or {}).get(key) or 0)
+            val = int((data.get("usage") or {}).get(key) or 0)
+            entry[key] += val
+            c_entry[key] += val
         if data.get("cost_usd") is None and (data.get("usage") or {}):
             entry["sem_preco"] += 1
-        entry["custo_usd"] = round(entry["custo_usd"] + float(data.get("cost_usd") or 0), 6)
+        msg_cost = float(data.get("cost_usd") or 0)
+        entry["custo_usd"] = round(entry["custo_usd"] + msg_cost, 6)
+        c_entry["custo_usd"] = round(c_entry["custo_usd"] + msg_cost, 6)
         if data.get("model"):
             entry["modelos"][data["model"]] = entry["modelos"].get(data["model"], 0) + 1
     names = {str(u.id): u.name for u in db.scalars(select(User).where(User.organization_id == organization_id))}
@@ -94,4 +102,5 @@ def report(db, organization_id, start, end, user_id=None):
     total = {k: sum(p[k] for p in people) for k in ("perguntas", "respostas", *USAGE_KEYS)}
     total["custo_usd"] = round(sum(p["custo_usd"] for p in people), 6)
     return {"periodo": [start.isoformat(), end.isoformat()], "total": total, "funcionarios": people,
+            "por_categoria": categories,
             "observacao": "Custo estimado pela tabela de preços do PRM; a cobrança real é a do painel da Anthropic."}
