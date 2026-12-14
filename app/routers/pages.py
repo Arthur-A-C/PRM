@@ -111,6 +111,7 @@ def render_shell(request: Request, settings: AppSettings, title: str, extra_cont
             "companies": companies,
             "active_path": request.url.path,
             "csrf_token": request.cookies.get(settings.csrf_cookie_name, ""),
+            "password_min_length": settings.password_min_length,
         }
         page_context.update(extra_context or {})
         if title in {"Comparador", "Catálogos", "Importações e qualidade"} and inspect(engine).has_table("cmp_runs"):

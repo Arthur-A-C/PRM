@@ -24,7 +24,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <label for="account-name">Nome</label><input id="account-name" name="name" required maxlength="200">
         <label for="account-email">E-mail</label><input id="account-email" name="email" type="email" required maxlength="320" autocomplete="off">
-        <label for="account-password">Senha (mínimo 12 caracteres)</label><input id="account-password" name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password">
+        <label for="account-password">Senha (mínimo {{ password_min_length or 8 }} caracteres)</label><input id="account-password" name="password" type="password" required minlength="{{ password_min_length or 8 }}" maxlength="1024" autocomplete="new-password">
         <fieldset class="prm-account-confirm"><legend>Confirme sua identidade</legend>
           <label for="account-admin-password">Sua senha</label><input id="account-admin-password" name="admin_password" type="password" maxlength="1024" autocomplete="current-password">
           <label for="account-admin-code">Seu código 2FA <small>(se ativo)</small></label><input id="account-admin-code" name="admin_code" inputmode="numeric" maxlength="32" autocomplete="one-time-code">

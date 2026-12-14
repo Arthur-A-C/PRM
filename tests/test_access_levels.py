@@ -69,7 +69,7 @@ def test_invalid_duplicate_csrf(accounts):
     fields['csrf_token']='csrf-test';fields['password']='short'
     response=client.post(url,data=fields)
     assert response.status_code==422 and 'short' not in response.text
-    fields['password']='123456'  # aceito antes; agora abaixo do mínimo de 12 caracteres
+    fields['password']='123456'  # aceito antes; agora abaixo do mínimo de 8 caracteres
     assert client.post(url,data=fields).status_code==422
     fields['password']='senha-longa-de-teste'
     assert client.post(url,data=fields,follow_redirects=False).status_code==303

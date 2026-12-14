@@ -221,7 +221,7 @@ def test_password_change_errors_explain_the_reason_and_keep_only_the_email(db) -
             "confirm_password": "outra-frase-bem-longa"}
     cases = (({"confirm_password": "diferente-de-proposito"}, "A confirmação não confere com a nova senha."),
              ({"new_password": STRONG, "confirm_password": STRONG}, "A nova senha precisa ser diferente da atual."),
-             ({"new_password": "curta-11ch", "confirm_password": "curta-11ch"}, "A senha deve ter entre 12 e 1024"),
+             ({"new_password": "curta-7", "confirm_password": "curta-7"}, "A senha deve ter entre 8 e 1024"),
              ({"new_password": "a" * 13 + "b", "confirm_password": "a" * 13 + "b"}, "A senha é repetitiva demais."))
     for change, message in cases:
         page = client.post("/conta/senha", data={**form, **change}, follow_redirects=False)

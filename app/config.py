@@ -113,7 +113,7 @@ class Settings(BaseSettings):
     login_max_failures_per_ip: int = Field(default=20, ge=1, le=1000)
     login_max_failures_global: int = Field(default=50, ge=5, le=10000)
     # Tamanho mínimo das senhas novas (contas existentes continuam entrando com a senha atual).
-    password_min_length: int = Field(default=12, ge=8, le=128)
+    password_min_length: int = Field(default=8, ge=8, le=128)
     # Contas antigas com senha abaixo do mínimo: o login correto não abre sessão e leva à troca obrigatória.
     enforce_password_policy_on_login: bool = True
     # Sessões: expiração por inatividade (0 = desligada); o limite máximo continua session_ttl_hours.
