@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.dependencies import AppSettings, CurrentAuth, DbSession
 from app.services.access import MANAGERS
-from app.services.intelligence import engine, files as file_store, memory as memory_store, microsoft, proactive as proactive_service, providers, usage
-from app.services.intelligence.tools import ZONE
+from app.services.intelligence import engine, files as file_store, memory as memory_store, microsoft, proactive as proactive_service, providers, signatures as signature_store, usage
+from app.services.intelligence.tools import ZONE, ToolContext, ToolError
 from app.services.security import secrets_match
 
 
@@ -61,6 +61,7 @@ def config(auth: CurrentAuth, db: DbSession, settings: AppSettings):
                       "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.html,.htm,.vtt"},
             "usage_today": {"perguntas": today["perguntas"], "custo_usd": today["custo_usd"]},
             "memories_count": memory_store.count_memories(db, auth.user),
+            "signatures_count": signature_store.count_signatures(db, auth.user),
             "proactive_count": len(proactive_service.list_active_events(db, auth.user, limit=20)),
             "microsoft": microsoft.status(db, settings, auth.user),
             "integrations": {"outlook": True, "calendar": True, "teams": True, "whatsapp": False, "n8n": settings.intelligence_automation_enabled}}
@@ -270,3 +271,118 @@ def proactive_snooze(identifier: uuid.UUID, body: SnoozeInput, auth: CurrentAuth
         raise HTTPException(404, str(exc)) from exc
     db.commit()
     return res
+
+
+# ------------------------------------------------------------------------------------------------ Assinaturas de e-mail
+
+class SignatureAssetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content_id: str = Field(min_length=1, max_length=255)
+    name: str = Field(default="logo.png", max_length=255)
+    content_type: str = Field(default="image/png", max_length=100)
+    content_base64: str = Field(min_length=4, max_length=4_000_000)
+
+
+class SignatureInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    nome: str = Field(default="Principal", min_length=1, max_length=160)
+    empresa: str = Field(default="", max_length=120)
+    conta_email: str = Field(default="", max_length=320)
+    html: str = Field(default="", max_length=120000)
+    texto: str = Field(default="", max_length=20000)
+    assets: list[SignatureAssetInput] = Field(default_factory=list, max_length=10)
+    usar_novos: bool = True
+    usar_respostas: bool = True
+    incluir_automaticamente: bool = True
+    origem: str = Field(default="manual", max_length=30)
+    referencia: str = Field(default="", max_length=160)
+
+
+class SignaturePatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    nome: str | None = Field(default=None, max_length=160)
+    empresa: str | None = Field(default=None, max_length=120)
+    conta_email: str | None = Field(default=None, max_length=320)
+    html: str | None = Field(default=None, max_length=120000)
+    texto: str | None = Field(default=None, max_length=20000)
+    usar_novos: bool | None = None
+    usar_respostas: bool | None = None
+    incluir_automaticamente: bool | None = None
+
+
+class SignatureExtractInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email_id: str = Field(min_length=10, max_length=400)
+
+
+@router.get("/signatures")
+def signatures_list(auth: CurrentAuth, db: DbSession):
+    return {"items": signature_store.list_signatures(db, auth.user, with_preview_doc=True)}
+
+
+@router.get("/signatures/sent-items")
+def signatures_sent_items(auth: CurrentAuth, db: DbSession, settings: AppSettings, limite: int = 12):
+    ctx = ToolContext(db, auth, settings)
+    try:
+        return signature_store.list_sent_items(ctx, limite=limite)
+    except ToolError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/signatures/extract", dependencies=WRITE)
+def signatures_extract(body: SignatureExtractInput, auth: CurrentAuth, db: DbSession, settings: AppSettings):
+    ctx = ToolContext(db, auth, settings)
+    try:
+        return signature_store.extract_from_sent_item(ctx, body.email_id)
+    except ToolError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/signatures", dependencies=WRITE, status_code=201)
+def signatures_create(body: SignatureInput, auth: CurrentAuth, db: DbSession):
+    try:
+        return signature_store.save_signature(
+            db,
+            auth.user,
+            name=body.nome,
+            html_body=body.html,
+            text_body=body.texto,
+            assets=[a.model_dump() for a in body.assets] if body.assets else None,
+            account_email=body.conta_email,
+            company_label=body.empresa,
+            use_for_new=body.usar_novos,
+            use_for_replies=body.usar_respostas,
+            auto_include=body.incluir_automaticamente,
+            source_kind=body.origem,
+            source_message_ref=body.referencia,
+        )
+    except ToolError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.patch("/signatures/{identifier}", dependencies=WRITE)
+def signatures_update(identifier: uuid.UUID, body: SignaturePatchInput, auth: CurrentAuth, db: DbSession):
+    try:
+        return signature_store.update_signature_settings(
+            db,
+            auth.user,
+            identifier,
+            name=body.nome,
+            company_label=body.empresa,
+            account_email=body.conta_email,
+            html_body=body.html,
+            text_body=body.texto,
+            use_for_new=body.usar_novos,
+            use_for_replies=body.usar_respostas,
+            auto_include=body.incluir_automaticamente,
+        )
+    except ToolError as exc:
+        raise HTTPException(404 if "não encontrada" in str(exc) else 422, str(exc)) from exc
+
+
+@router.delete("/signatures/{identifier}", dependencies=WRITE)
+def signatures_delete(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession):
+    try:
+        return signature_store.delete_signature(db, auth.user, identifier)
+    except ToolError as exc:
+        raise HTTPException(404 if "não encontrada" in str(exc) else 422, str(exc)) from exc

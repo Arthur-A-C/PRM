@@ -375,7 +375,8 @@ def test_migration_matches_models(world):
     modules = []
     for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation",
                  "20261212_0030_intelligence_memory_and_calendar_sync",
-                 "20261214_0031_intelligence_proactive_and_scheduling"):
+                 "20261214_0031_intelligence_proactive_and_scheduling",
+                 "20261215_0032_intelligence_email_signatures"):
         spec = importlib.util.spec_from_file_location(name, Path(f"migrations/versions/{name}.py"))
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         modules.append(module)

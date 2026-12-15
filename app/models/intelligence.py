@@ -234,7 +234,49 @@ class IntelligenceScheduleHold(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class IntelligenceEmailSignature(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Assinatura de e-mail configurada pelo funcionário e vinculada à sua conta Microsoft/empresa.
+
+    Isolada estritamente por organização e usuário. Nunca armazena o corpo dos e-mails usados na importação.
+    """
+    __tablename__ = "intelligence_email_signatures"
+    __table_args__ = (Index("ix_intelligence_email_sigs_user_acct", "user_id", "account_email"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intelligence_external_accounts.id"), nullable=True, index=True)
+    account_email: Mapped[str] = mapped_column(String(320), default="")
+    company_label: Mapped[str] = mapped_column(String(120), default="")
+    name: Mapped[str] = mapped_column(String(160), default="Principal")
+    html_body: Mapped[str] = mapped_column(Text, default="")
+    text_body: Mapped[str] = mapped_column(Text, default="")
+    use_for_new: Mapped[bool] = mapped_column(Boolean, default=True)
+    use_for_replies: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_include: Mapped[bool] = mapped_column(Boolean, default=True)
+    source_kind: Mapped[str] = mapped_column(String(30), default="manual")
+    source_message_ref: Mapped[str] = mapped_column(String(160), default="")
+    marker_token: Mapped[str] = mapped_column(String(64), default="")
+
+
+class IntelligenceEmailSignatureAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Imagem/logotipo inline (cid) pertencente a uma assinatura de e-mail do funcionário."""
+    __tablename__ = "intelligence_email_signature_assets"
+    __table_args__ = (Index("ix_intelligence_email_sig_assets_sig", "signature_id"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    signature_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("intelligence_email_signatures.id", ondelete="CASCADE"), index=True)
+    content_id: Mapped[str] = mapped_column(String(255))
+    name: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(100))
+    content_base64: Mapped[str] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    is_inline: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 INTELLIGENCE_MODELS = (IntelligenceConversation, IntelligenceMessage, IntelligenceAction, IntelligenceFile,
                        IntelligenceExternalAccount, IntelligenceServiceToken, IntelligenceAutomationRun,
                        IntelligenceMemory, IntelligenceCalendarLink,
-                       IntelligenceEvent, IntelligenceUserPreference, IntelligenceScheduleHold)
+                       IntelligenceEvent, IntelligenceUserPreference, IntelligenceScheduleHold,
+                       IntelligenceEmailSignature, IntelligenceEmailSignatureAsset)

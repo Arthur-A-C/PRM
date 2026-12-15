@@ -9,6 +9,7 @@
     <ul class="intel-list" data-intel-list aria-live="polite"><li class="intel-list-empty">Carregando…</li></ul>
     <p class="intel-side-note">Só você vê as suas conversas.</p>
     <button type="button" class="intel-mem-btn" data-intel-mem-open>Minha memória (0)</button>
+    <button type="button" class="intel-mem-btn" data-intel-sig-open>Minha assinatura (0)</button>
     <p class="intel-side-note" data-intel-usage></p>
   </aside>
   <section class="intel-main" aria-label="Conversa">
@@ -50,5 +51,46 @@
     </div>
     <p class="intel-mem-note">A IA usa estas notas apenas como contexto auxiliar nas suas conversas. Só você vê e pode apagar.</p>
     <ul class="intel-mem-list" data-intel-mem-list></ul>
+  </dialog>
+  <dialog class="intel-sig-dialog" data-intel-sig-dialog aria-label="Minhas assinaturas de e-mail">
+    <div class="intel-mem-head">
+      <h3>Assinaturas de e-mail (Outlook)</h3>
+      <button type="button" class="intel-mem-close" data-intel-sig-close aria-label="Fechar">×</button>
+    </div>
+    <p class="intel-mem-note">Cada assinatura é isolada na sua conta. Ao enviar ou responder e-mails, o PRM anexa a assinatura HTML e os logotipos inline sem duplicar e sem alterar o visual.</p>
+    <div class="intel-sig-status" data-intel-sig-status role="status" hidden></div>
+    <details class="intel-sig-import">
+      <summary>Importar dos Itens Enviados do Outlook</summary>
+      <div class="intel-sig-import-bar">
+        <button type="button" class="intel-btn" data-intel-sig-load-sent>Carregar últimos enviados</button>
+      </div>
+      <ul class="intel-sig-sent-list" data-intel-sig-sent-list></ul>
+      <div class="intel-sig-extracted" data-intel-sig-extracted hidden></div>
+    </details>
+    <ul class="intel-mem-list intel-sig-list" data-intel-sig-list></ul>
+    <form class="intel-sig-form" data-intel-sig-form>
+      <h4 data-intel-sig-form-title>Nova assinatura manual</h4>
+      <div class="intel-sig-grid">
+        <label>Nome <input type="text" data-intel-sig-name placeholder="Ex.: Choice Engenharia" maxlength="160" required></label>
+        <label>Empresa (opcional) <input type="text" data-intel-sig-company placeholder="Choice, Portwell, SAG..." maxlength="120"></label>
+        <label>Conta de e-mail (opcional) <input type="email" data-intel-sig-account placeholder="Mesma da conta conectada" maxlength="320"></label>
+      </div>
+      <label class="intel-sig-field">HTML ou texto da assinatura
+        <textarea data-intel-sig-html rows="5" placeholder="Cole o HTML da assinatura ou escreva o texto. Você também pode importar dos Itens Enviados acima ou enviar o arquivo .htm/.txt no chat."></textarea>
+      </label>
+      <div class="intel-sig-inline-row">
+        <label class="intel-btn">Anexar imagem/logo inline <input type="file" data-intel-sig-logo accept="image/png,image/jpeg,image/gif,image/webp" hidden></label>
+        <span class="intel-side-note" data-intel-sig-assets-label>Nenhuma imagem inline adicional</span>
+      </div>
+      <div class="intel-sig-checks">
+        <label><input type="checkbox" data-intel-sig-new checked> Novos e-mails</label>
+        <label><input type="checkbox" data-intel-sig-replies checked> Respostas e encaminhamentos</label>
+        <label><input type="checkbox" data-intel-sig-auto checked> Incluir automaticamente</label>
+      </div>
+      <div class="intel-card-actions">
+        <button type="submit" class="intel-btn is-primary" data-intel-sig-save>Salvar assinatura</button>
+        <button type="button" class="intel-btn" data-intel-sig-cancel hidden>Cancelar edição</button>
+      </div>
+    </form>
   </dialog>
 </div>

@@ -87,6 +87,7 @@
   const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa",
     atualizar_tarefa: "Atualizar tarefa", concluir_tarefa: "Concluir tarefa", outlook_enviar_email: "Enviar e-mail",
     outlook_responder_email: "Responder e-mail", calendario_criar: "Criar compromisso", calendario_atualizar: "Alterar compromisso",
+    outlook_salvar_assinatura: "Salvar assinatura", outlook_gerenciar_assinatura: "Configurar assinatura",
     contatos_criar: "Cadastrar contato", agendar_reuniao: "Agendar reunião", remarcar_ou_cancelar_reuniao: "Reunião (remarcar/cancelar)",
     cadastrar_fornecedor: "Cadastrar fornecedor", editar_fornecedor: "Editar fornecedor",
     atualizar_ficha_comercial_fornecedor: "Atualizar ficha comercial", gerenciar_contato_fornecedor: "Gerenciar contato",
@@ -135,6 +136,39 @@
     const head = el("div", "intel-card-head");
     head.append(el("span", "intel-card-tool", TOOL_LABELS[action.tool] || action.tool), el("span", "intel-card-status", action.status_label));
     node.append(head, el("p", "intel-card-summary", action.summary || ""));
+    const pv = action.result && action.result.preview;
+    if (pv && (pv.kind === "email" || pv.kind === "signature")) {
+      const box = el("div", "intel-preview");
+      const meta = el("div", "intel-preview-meta");
+      const addMeta = (label, val) => { if (!val) return; const row = el("div"); row.append(el("strong", null, label + ": "), document.createTextNode(val)); meta.append(row); };
+      if (pv.kind === "email") {
+        addMeta("Remetente", pv.from);
+        addMeta("Para", (pv.to || []).join(", "));
+        if ((pv.cc || []).length) addMeta("CC", pv.cc.join(", "));
+        addMeta("Assunto", pv.subject);
+        if ((pv.attachments || []).length) addMeta("Anexos", pv.attachments.join(", "));
+        addMeta("Assinatura", pv.has_signature ? (pv.signature_name + (pv.inline_count ? ` (${pv.inline_count} imagem inline)` : "")) : "Sem assinatura automática");
+      } else {
+        addMeta("Assinatura", pv.name + (pv.company ? ` (${pv.company})` : ""));
+        if (pv.account_email) addMeta("Conta", pv.account_email);
+        const rules = [];
+        if (pv.use_for_new) rules.push("novos e-mails");
+        if (pv.use_for_replies) rules.push("respostas");
+        rules.push(pv.auto_include ? "automática" : "manual");
+        addMeta("Regras", rules.join(" · "));
+      }
+      box.append(meta);
+      if (pv.html_doc) {
+        const frame = document.createElement("iframe");
+        frame.className = "intel-preview-frame";
+        frame.setAttribute("sandbox", "");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+        frame.title = pv.kind === "email" ? "Prévia do e-mail e assinatura" : "Prévia da assinatura";
+        frame.srcdoc = pv.html_doc;
+        box.append(frame);
+      }
+      node.append(box);
+    }
     const link = action.result && action.result.link;
     if (link && /^\/(?!\/)/.test(link)) { const a = el("a", "intel-card-link", "Abrir no PRM"); a.href = link; node.append(a); }
     if (action.error) node.append(el("p", "intel-card-error", action.error));
@@ -366,6 +400,194 @@
     $("[data-intel-mem-close]").onclick = () => memDialog.close();
   }
 
+  // ---------------------------------------------------------------- assinaturas de e-mail (Outlook)
+  const sigBtn = $("[data-intel-sig-open]"), sigDialog = $("[data-intel-sig-dialog]"), sigList = $("[data-intel-sig-list]");
+  const sigStatus = $("[data-intel-sig-status]"), sigSentList = $("[data-intel-sig-sent-list]"), sigExtracted = $("[data-intel-sig-extracted]");
+  const sigForm = $("[data-intel-sig-form]"), sigFormTitle = $("[data-intel-sig-form-title]");
+  const sigName = $("[data-intel-sig-name]"), sigCompany = $("[data-intel-sig-company]"), sigAccount = $("[data-intel-sig-account]");
+  const sigHtml = $("[data-intel-sig-html]"), sigLogo = $("[data-intel-sig-logo]"), sigAssetsLbl = $("[data-intel-sig-assets-label]");
+  const sigNewChk = $("[data-intel-sig-new]"), sigReplyChk = $("[data-intel-sig-replies]"), sigAutoChk = $("[data-intel-sig-auto]");
+  const sigCancelBtn = $("[data-intel-sig-cancel]");
+  let editingSigId = null, draftAssets = [], draftSourceKind = "manual", draftSourceRef = "";
+  const updateSigCount = n => { if (sigBtn) sigBtn.textContent = `Minha assinatura (${n})`; };
+  const saySig = (msg, tone) => {
+    if (!sigStatus) return;
+    sigStatus.hidden = !msg;
+    sigStatus.textContent = msg || "";
+    sigStatus.className = "intel-sig-status" + (tone ? " is-" + tone : "");
+  };
+  const resetSigForm = () => {
+    editingSigId = null; draftAssets = []; draftSourceKind = "manual"; draftSourceRef = "";
+    if (sigFormTitle) sigFormTitle.textContent = "Nova assinatura manual";
+    if (sigName) sigName.value = "";
+    if (sigCompany) sigCompany.value = "";
+    if (sigAccount) sigAccount.value = "";
+    if (sigHtml) sigHtml.value = "";
+    if (sigNewChk) sigNewChk.checked = true;
+    if (sigReplyChk) sigReplyChk.checked = true;
+    if (sigAutoChk) sigAutoChk.checked = true;
+    if (sigCancelBtn) sigCancelBtn.hidden = true;
+    if (sigAssetsLbl) sigAssetsLbl.textContent = "Nenhuma imagem inline adicional";
+  };
+  async function loadSignatures() {
+    if (!sigList) return;
+    sigList.replaceChildren(el("li", "intel-list-empty", "Carregando…"));
+    try {
+      const data = await api("/signatures");
+      updateSigCount(data.items.length);
+      sigList.replaceChildren();
+      if (!data.items.length) { sigList.append(el("li", "intel-list-empty", "Nenhuma assinatura salva ainda.")); return; }
+      data.items.forEach(s => {
+        const li = el("li", "intel-sig-item");
+        const top = el("div", "intel-sig-item-head");
+        const titleBox = el("div", null);
+        titleBox.append(el("strong", null, s.nome + (s.empresa ? ` · ${s.empresa}` : "")));
+        if (s.conta_email) titleBox.append(el("span", "intel-side-note", " (" + s.conta_email + ")"));
+        const btns = el("div", "intel-card-actions");
+        const edit = el("button", "intel-btn", "Editar"); edit.type = "button";
+        edit.onclick = () => {
+          editingSigId = s.id; draftAssets = []; draftSourceKind = s.origem || "manual"; draftSourceRef = "";
+          sigFormTitle.textContent = `Editando “${s.nome}”`;
+          sigName.value = s.nome || ""; sigCompany.value = s.empresa || ""; sigAccount.value = s.conta_email || "";
+          sigHtml.value = s.html || s.texto || "";
+          sigNewChk.checked = !!s.usar_novos; sigReplyChk.checked = !!s.usar_respostas; sigAutoChk.checked = !!s.incluir_automaticamente;
+          sigCancelBtn.hidden = false;
+          sigAssetsLbl.textContent = (s.imagens_inline || []).length ? `${s.imagens_inline.length} imagem(ns) inline preservada(s)` : "Nenhuma imagem inline";
+          sigName.focus();
+        };
+        const del = el("button", "intel-mem-del", "Remover"); del.type = "button";
+        del.onclick = async () => {
+          del.disabled = true;
+          try { await api(`/signatures/${s.id}`, {method: "DELETE"}); if (editingSigId === s.id) resetSigForm(); saySig("Assinatura removida.", "ok"); await loadSignatures(); }
+          catch (e) { saySig(e.message, "error"); del.disabled = false; }
+        };
+        btns.append(edit, del);
+        top.append(titleBox, btns);
+        li.append(top);
+        const toggles = el("div", "intel-sig-checks");
+        const mkChk = (labelText, checked, key) => {
+          const lbl = document.createElement("label"), inp = document.createElement("input");
+          inp.type = "checkbox"; inp.checked = !!checked;
+          inp.onchange = async () => {
+            try { await api(`/signatures/${s.id}`, {method: "PATCH", body: JSON.stringify({[key]: inp.checked})}); saySig("Preferência atualizada.", "ok"); }
+            catch (e) { inp.checked = !inp.checked; saySig(e.message, "error"); }
+          };
+          lbl.append(inp, document.createTextNode(" " + labelText));
+          return lbl;
+        };
+        toggles.append(
+          mkChk("Novos e-mails", s.usar_novos, "usar_novos"),
+          mkChk("Respostas", s.usar_respostas, "usar_respostas"),
+          mkChk("Automática", s.incluir_automaticamente, "incluir_automaticamente"),
+        );
+        li.append(toggles);
+        if (s.html_doc) {
+          const frame = document.createElement("iframe");
+          frame.className = "intel-preview-frame";
+          frame.setAttribute("sandbox", "");
+          frame.setAttribute("referrerpolicy", "no-referrer");
+          frame.title = "Assinatura " + s.nome;
+          frame.srcdoc = s.html_doc;
+          li.append(frame);
+        }
+        sigList.append(li);
+      });
+    } catch (e) { sigList.replaceChildren(el("li", "intel-list-empty", e.message)); }
+  }
+  if (sigBtn && sigDialog) {
+    sigBtn.onclick = () => { saySig(""); sigDialog.showModal(); loadSignatures(); };
+    $("[data-intel-sig-close]").onclick = () => sigDialog.close();
+    if (sigCancelBtn) sigCancelBtn.onclick = resetSigForm;
+    if (sigLogo) sigLogo.onchange = () => {
+      const f = sigLogo.files && sigLogo.files[0]; sigLogo.value = "";
+      if (!f) return;
+      if (f.size > 2 * 1024 * 1024) { saySig("Imagem maior que 2 MB.", "error"); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || ""), idx = res.indexOf(",");
+        if (idx < 0) return;
+        const cid = `logo-${Date.now()}@prm.local`;
+        draftAssets.push({content_id: cid, name: f.name, content_type: f.type || "image/png", content_base64: res.slice(idx + 1)});
+        sigHtml.value += (sigHtml.value ? "\n" : "") + `<p><img src="cid:${cid}" alt="Logo"></p>`;
+        sigAssetsLbl.textContent = `${draftAssets.length} imagem(ns) inline pronta(s)`;
+      };
+      reader.readAsDataURL(f);
+    };
+    const loadSentBtn = $("[data-intel-sig-load-sent]");
+    if (loadSentBtn) loadSentBtn.onclick = async () => {
+      saySig(""); sigSentList.replaceChildren(el("li", "intel-list-empty", "Buscando Itens Enviados no Outlook…"));
+      sigExtracted.hidden = true; sigExtracted.replaceChildren();
+      try {
+        const data = await api("/signatures/sent-items");
+        sigSentList.replaceChildren();
+        if (!data.enviados.length) { sigSentList.append(el("li", "intel-list-empty", "Nenhum e-mail enviado encontrado.")); return; }
+        data.enviados.forEach(item => {
+          const li = el("li", "intel-sig-sent-item");
+          const btn = el("button", "intel-btn", "Extrair assinatura"); btn.type = "button";
+          btn.onclick = async () => {
+            btn.disabled = true; saySig("Analisando mensagem selecionada…");
+            try {
+              const ext = await api("/signatures/extract", {method: "POST", body: JSON.stringify({email_id: item.id})});
+              sigExtracted.replaceChildren(); sigExtracted.hidden = false;
+              if (!ext.detectada) {
+                sigExtracted.append(el("p", "intel-card-error", (ext.avisos || []).join(" ") || "Assinatura não detectada nessa mensagem. Cole manualmente abaixo."));
+                return;
+              }
+              sigExtracted.append(el("p", "intel-side-note", `Detectada (confiança ${ext.confianca}) em “${ext.assunto_origem}” · ${(ext.imagens_inline || []).length} imagem(ns) inline`));
+              const fr = document.createElement("iframe");
+              fr.className = "intel-preview-frame"; fr.setAttribute("sandbox", ""); fr.setAttribute("referrerpolicy", "no-referrer"); fr.srcdoc = ext.html_doc;
+              const useBtn = el("button", "intel-btn is-primary", "Carregar no formulário para revisar e salvar"); useBtn.type = "button";
+              useBtn.onclick = () => {
+                editingSigId = null; sigFormTitle.textContent = "Revisar assinatura importada do Outlook";
+                sigName.value = ext.conta_email ? `Outlook (${ext.conta_email})` : "Outlook";
+                sigAccount.value = ext.conta_email || "";
+                sigHtml.value = ext.html || ext.texto || "";
+                draftAssets = (ext.assets || []).map(a => ({content_id: a.content_id, name: a.name, content_type: a.content_type, content_base64: a.content_base64}));
+                draftSourceKind = "outlook_sent"; draftSourceRef = ext.referencia || "";
+                sigAssetsLbl.textContent = `${draftAssets.length} imagem(ns) inline importada(s)`;
+                sigCancelBtn.hidden = false;
+                saySig("Prévia carregada abaixo. Confira e clique em Salvar assinatura.", "ok");
+              };
+              sigExtracted.append(fr, useBtn);
+              saySig("");
+            } catch (e) { saySig(e.message, "error"); }
+            finally { btn.disabled = false; }
+          };
+          const meta = el("div", "intel-sig-sent-meta");
+          meta.append(el("strong", null, item.assunto), el("span", "intel-side-note", item.previa || ""));
+          li.append(meta, btn); sigSentList.append(li);
+        });
+      } catch (e) { sigSentList.replaceChildren(el("li", "intel-list-empty", e.message)); }
+    };
+    if (sigForm) sigForm.onsubmit = async event => {
+      event.preventDefault(); saySig("");
+      const content = sigHtml.value.trim();
+      if (!content) { saySig("Informe o HTML ou texto da assinatura.", "error"); return; }
+      const isHtml = /<[a-z!/]/i.test(content);
+      const body = {
+        nome: sigName.value.trim() || "Principal",
+        empresa: sigCompany.value.trim(),
+        conta_email: sigAccount.value.trim(),
+        html: isHtml ? content : "",
+        texto: isHtml ? "" : content,
+        usar_novos: sigNewChk.checked,
+        usar_respostas: sigReplyChk.checked,
+        incluir_automaticamente: sigAutoChk.checked,
+      };
+      try {
+        if (editingSigId) {
+          await api(`/signatures/${editingSigId}`, {method: "PATCH", body: JSON.stringify(body)});
+          saySig("Assinatura atualizada.", "ok");
+        } else {
+          await api("/signatures", {method: "POST", body: JSON.stringify({...body, assets: draftAssets, origem: draftSourceKind, referencia: draftSourceRef})});
+          saySig("Assinatura salva.", "ok");
+        }
+        resetSigForm();
+        await loadSignatures();
+      } catch (e) { saySig(e.message, "error"); }
+    };
+  }
+
   (async () => {
     try {
       config = await api("/config");
@@ -379,6 +601,7 @@
       fileInput.accept = config.files.accept;
       spent = config.usage_today.custo_usd || 0; asked = config.usage_today.perguntas || 0; usageToday();
       updateMemCount(config.memories_count || 0);
+      updateSigCount(config.signatures_count || 0);
       paintMicrosoft(config.microsoft);
       const flag = new URLSearchParams(location.search).get("microsoft");
       if (flag) {

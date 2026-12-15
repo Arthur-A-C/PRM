@@ -10,7 +10,7 @@ import re
 import unicodedata
 
 from app.services.access import MANAGERS
-from app.services.intelligence import proactive, scheduling, tools as core_tools
+from app.services.intelligence import proactive, scheduling, signatures, tools as core_tools
 from app.services.intelligence import tools_catalog, tools_modules, tools_suppliers
 
 CORE_ALWAYS = (
@@ -82,6 +82,11 @@ DOMAIN_TOOLS = {
         "outlook_ler_conversa",
         "outlook_enviar_email",
         "outlook_responder_email",
+        "outlook_listar_enviados",
+        "outlook_extrair_assinatura",
+        "outlook_consultar_assinaturas",
+        "outlook_salvar_assinatura",
+        "outlook_gerenciar_assinatura",
         "contatos_listar",
         "contatos_criar",
     ),
@@ -135,7 +140,8 @@ DOMAIN_KEYWORDS = {
     ),
     "outlook_contatos": (
         "email", "e-mail", "outlook", "caixa", "mensag", "envi", "respond", "remetente", "contato", "contatos",
-        "conversa", "thread", "cotacao", "proposta",
+        "conversa", "thread", "cotacao", "proposta", "assinatura", "assinaturas", "signature", "itens enviados",
+        "enviados", "rodape", "logo", "logotipo", "htm", "html",
     ),
     "gerencial": (
         "equip", "funcionari", "vendedor", "gestor", "resum", "compar", "mes", "semana", "ontem", "hoje",
@@ -183,6 +189,7 @@ def all_tools(ctx) -> dict[str, core_tools.Tool]:
         tools_modules.module_tools(),
         scheduling.scheduling_tools(),
         proactive.proactive_tools(),
+        signatures.local_signature_tools(),
     ):
         for tool in group:
             merged[tool.name] = tool
@@ -273,7 +280,7 @@ def capability_matrix() -> list[dict]:
         {"modulo": "Planner e Tarefas", "funcionalidade": "Criar, consultar, atualizar, concluir, comentar e revisar cards", "servico": "planner_hub / routers.meetings", "permissao": "Todos (atribuir/revisar só gestor)", "ferramentas": ["consultar_tarefas", "criar_tarefa", "atualizar_tarefa", "concluir_tarefa", "comentar_tarefa_planner", "revisar_card_planner"], "confirmacao": "Escritas: Sim", "status": "Implementado"},
         {"modulo": "Agendas e Reuniões", "funcionalidade": "Disponibilidade, preferências, anti-conflito, holds, Outlook/Teams bidirecional", "servico": "scheduling.py / calendar_sync.py", "permissao": "Todos (conta própria)", "ferramentas": ["verificar_disponibilidade", "sugerir_horarios_reuniao", "consultar_preferencias_agenda", "configurar_preferencias_agenda", "registrar_ausencia_agenda", "agendar_reuniao", "remarcar_ou_cancelar_reuniao", "sincronizar_calendario", "consultar_reunioes_prm"], "confirmacao": "Agendar/Alterar: Sempre", "status": "Implementado (Outlook real aguarda validação)"},
         {"modulo": "Transcrições do Teams", "funcionalidade": "Análise de .vtt/texto para ata, decisões e tarefas", "servico": "teams_transcripts.py / meeting_transcripts", "permissao": "Todos (escopo da reunião)", "ferramentas": ["analisar_transcricao_reuniao"], "confirmacao": "Não (leitura)", "status": "Chat pronto; automático depende de tenant corporativo"},
-        {"modulo": "Outlook e Contatos", "funcionalidade": "Ler, buscar, enviar/responder e-mails e contatos", "servico": "microsoft.py (Graph)", "permissao": "Todos (conta própria OAuth PKCE)", "ferramentas": ["outlook_listar_emails", "outlook_ler_email", "outlook_ler_conversa", "outlook_enviar_email", "outlook_responder_email", "contatos_listar", "contatos_criar"], "confirmacao": "Envio/Cadastro: Sempre", "status": "Implementado (aguarda validação real)"},
+        {"modulo": "Outlook e Contatos", "funcionalidade": "Ler, buscar, enviar/responder e-mails em HTML com assinatura/logotipos inline (cid) e gerenciar assinaturas/contatos", "servico": "microsoft.py / signatures.py (Graph)", "permissao": "Todos (conta própria OAuth PKCE)", "ferramentas": ["outlook_listar_emails", "outlook_ler_email", "outlook_ler_conversa", "outlook_enviar_email", "outlook_responder_email", "outlook_listar_enviados", "outlook_extrair_assinatura", "outlook_consultar_assinaturas", "outlook_salvar_assinatura", "outlook_gerenciar_assinatura", "contatos_listar", "contatos_criar"], "confirmacao": "Envio/Assinatura/Cadastro: Sempre", "status": "Implementado (validação Graph real por conta)"},
         {"modulo": "Gerencial e Pauta Semanal", "funcionalidade": "Atividades da equipe, comparação de períodos, negociações paradas, Pauta Semanal", "servico": "tools.py / routers.weekly_agenda", "permissao": "Gestor / Desenvolvedor", "ferramentas": ["consultar_atividades_funcionario", "resumo_equipe", "comparar_periodos_comerciais", "negociacoes_paradas", "consultar_pauta_semanal", "adicionar_anotacao_pauta"], "confirmacao": "Leitura: Não · Anotação: Sim", "status": "Implementado"},
         {"modulo": "Radar, Scraping e Datasheets", "funcionalidade": "Radar de produtos, fontes concorrentes, coleta, lotes de datasheets", "servico": "product_radar / commercial_flow / datasheet_batches", "permissao": "Radar: Todos · Coleta/Datasheets: Gestor", "ferramentas": ["consultar_radar_produtos", "consultar_concorrentes_scraping", "iniciar_coleta_scraping", "consultar_lotes_datasheets", "iniciar_lote_datasheets", "consultar_operacoes_digitalizacao"], "confirmacao": "Disparos: Sempre", "status": "Implementado"},
         {"modulo": "Lojas e Exportações", "funcionalidade": "Status das integrações WooCommerce, histórico de cadastros/remoções, exportações", "servico": "store_* / data_exports", "permissao": "Lojas: Gestor · Exportações: Todos", "ferramentas": ["consultar_status_lojas", "consultar_cadastros_lojas", "consultar_remocoes_lojas", "consultar_exportacoes"], "confirmacao": "Não (leitura)", "status": "Implementado"},
