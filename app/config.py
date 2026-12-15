@@ -216,7 +216,7 @@ class Settings(BaseSettings):
     intelligence_retention_days: int = Field(default=180, ge=7, le=3650)
     # Anexos do chat (imagens, PDF, planilhas, documentos). Guardados fora do banco, apagados pela retenção.
     intelligence_storage_dir: str = "data/intelligence"
-    intelligence_max_file_mb: int = Field(default=10, ge=1, le=50)
+    intelligence_max_file_mb: int = Field(default=20, ge=1, le=50)
     intelligence_max_files_per_message: int = Field(default=5, ge=1, le=10)
     intelligence_file_text_chars: int = Field(default=60000, ge=2000, le=400000)
     # Microsoft Graph (permissões delegadas, cada funcionário conecta a própria conta). Ver docs/PRM_INTELLIGENCE.md.

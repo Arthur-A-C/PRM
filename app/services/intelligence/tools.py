@@ -644,15 +644,35 @@ def compare_competition(ctx, args):
 
 class AttachmentArgs(Args):
     arquivo_id: uuid.UUID = Field(description="Id de um arquivo enviado nesta conversa (aparece no histórico como [anexo ... id ...]).")
+    caminho_interno: str | None = Field(default=None, max_length=260, description="Opcional: caminho de um arquivo específico dentro de um anexo ZIP para ler seu conteúdo.")
     inicio: int = Field(default=0, ge=0, description="Posição inicial do texto, para ler arquivos longos em partes.")
 
 
 def read_attachment(ctx, args):
     from app.models.intelligence import IntelligenceFile
+    from app.services.intelligence import files as file_store, zip_archive
     row = ctx.db.scalar(select(IntelligenceFile).where(IntelligenceFile.id == args.arquivo_id, IntelligenceFile.user_id == ctx.user.id,
                                                        IntelligenceFile.organization_id == ctx.user.organization_id))
     if row is None or (ctx.conversation_id and row.conversation_id != ctx.conversation_id):
         raise ToolError("Arquivo não encontrado nesta conversa.")
+    if row.kind == "zip" and args.caminho_interno:
+        raw = file_store.path_for(ctx.settings, row).read_bytes()
+        try:
+            entry = zip_archive.read_zip_entry(raw, args.caminho_interno, limit=ctx.settings.intelligence_file_text_chars)
+        except file_store.FileRejected as exc:
+            raise ToolError(str(exc)) from exc
+        full_text = entry["texto"]
+        part = full_text[args.inicio:args.inicio + 20000]
+        return {
+            "arquivo": row.name,
+            "caminho_interno": entry["caminho_interno"],
+            "tipo": entry["tipo"],
+            "inicio": args.inicio,
+            "fim": args.inicio + len(part),
+            "total": len(full_text),
+            "conteudo_externo": True,
+            "texto": part,
+        }
     if not row.extracted_text:
         raise ToolError("Este arquivo é uma imagem: o conteúdo só é visto na mensagem em que foi enviado.")
     part = row.extracted_text[args.inicio:args.inicio + 20000]
@@ -1354,7 +1374,7 @@ def registry(ctx=None) -> dict[str, Tool]:
         Tool("comparar_com_concorrencia", "Pares 'nosso produto × produto do concorrente' encontrados pelo Comparador de catálogos, com a "
              "decisão (equivalente, candidato a validar...) e preços quando o cargo permite.", CompetitionArgs, "read",
              compare_competition, "Comparando com a concorrência"),
-        Tool("ler_anexo", "Lê o texto extraído de um arquivo enviado nesta conversa (PDF, planilha, documento, CSV), em partes.",
+        Tool("ler_anexo", "Lê o texto extraído de um arquivo enviado nesta conversa (PDF, planilha, documento, CSV ou arquivo específico dentro de um ZIP via caminho_interno), em partes.",
              AttachmentArgs, "read", read_attachment, "Lendo o anexo"),
         Tool("listar_funcionarios", "Funcionários ativos da organização com id e cargo (para achar o id de alguém citado pelo nome).",
              EmployeesArgs, "read", list_employees, "Consultando a equipe"),

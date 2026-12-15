@@ -32,9 +32,9 @@ from app.models.intelligence import (
 from app.services.intelligence import files as file_store
 from app.services.intelligence.tools import Args, Tool, ToolError
 
-MAX_ASSETS = 10
+MAX_ASSETS = 20
 MAX_ASSET_BYTES = 2 * 1024 * 1024
-MAX_TOTAL_ASSET_BYTES = 5 * 1024 * 1024
+MAX_TOTAL_ASSET_BYTES = 8 * 1024 * 1024
 MAX_HTML_CHARS = 120_000
 
 DROP_WITH_CONTENT = frozenset({
@@ -1048,7 +1048,194 @@ def extract_from_sent_item(ctx, email_id: str) -> dict:
     }
 
 
-def _extract_from_uploaded_file(ctx, file_id: uuid.UUID) -> tuple[str, str, list[dict]]:
+def _parse_zip_config(entries: list[dict]) -> dict:
+    """Lê arquivos JSON opcionais de configuração da assinatura dentro do ZIP (ex.: metadados e mapa cid -> imagem)."""
+    import json
+    cfg = {"nome": "", "empresa": "", "conta_email": "", "html_file": "", "path_to_cid": {}, "cid_to_path": {}}
+    for e in entries:
+        if e["ext"] != ".json" or e["size"] > 512 * 1024:
+            continue
+        try:
+            obj = json.loads(file_store._decode(e["data"]))
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        cfg["nome"] = cfg["nome"] or str(obj.get("nome") or obj.get("name") or obj.get("assinatura") or "")[:160]
+        cfg["empresa"] = cfg["empresa"] or str(obj.get("empresa") or obj.get("company") or "")[:120]
+        cfg["conta_email"] = cfg["conta_email"] or str(obj.get("conta_email") or obj.get("email") or obj.get("account_email") or "")[:320]
+        cfg["html_file"] = cfg["html_file"] or str(obj.get("html_file") or obj.get("html") or obj.get("arquivo_html") or "")
+        for att in obj.get("attachments") or obj.get("anexos") or obj.get("imagens") or []:
+            if not isinstance(att, dict):
+                continue
+            cid = _norm_cid(str(att.get("contentId") or att.get("content_id") or ""))
+            ref = str(att.get("file") or att.get("path") or att.get("arquivo") or att.get("name") or "")
+            if cid and ref:
+                cfg["cid_to_path"][cid.casefold()] = ref
+                cfg["path_to_cid"][ref.casefold()] = cid
+        for k, v in (obj.get("cids") or obj.get("cid_map") or {}).items():
+            if isinstance(k, str) and isinstance(v, str):
+                ck, cv = _norm_cid(k), _norm_cid(v)
+                if ck and cv:
+                    cfg["cid_to_path"].setdefault(ck.casefold(), v)
+                    cfg["path_to_cid"].setdefault(v.casefold(), ck)
+    return cfg
+
+
+def _index_zip_images(entries: list[dict]) -> tuple[dict, dict, dict]:
+    from urllib.parse import unquote
+    by_path, by_name, by_stem = {}, {}, {}
+    for e in entries:
+        if e["kind"] != "image":
+            continue
+        for candidate in (e["path"], unquote(e["path"])):
+            by_path.setdefault(candidate.strip("./").casefold(), e)
+        by_name.setdefault(e["name"].casefold(), e)
+        by_name.setdefault(unquote(e["name"]).casefold(), e)
+        by_stem.setdefault(e["name"].rsplit(".", 1)[0].casefold(), e)
+    return by_path, by_name, by_stem
+
+
+def _match_zip_image(ref: str, html_dir: str, by_path: dict, by_name: dict, by_stem: dict):
+    from pathlib import PurePosixPath
+    from urllib.parse import unquote
+    clean = unquote((ref or "").split("?", 1)[0].split("#", 1)[0]).replace("\\", "/").strip()
+    if not clean:
+        return None
+    candidates = []
+    if html_dir:
+        joined = "/".join(p for p in PurePosixPath(html_dir, clean).parts if p not in (".", ""))
+        candidates.append(joined)
+    candidates.append(clean.lstrip("./"))
+    for c in candidates:
+        hit = by_path.get(c.casefold())
+        if hit:
+            return hit
+    base = clean.rsplit("/", 1)[-1]
+    hit = by_name.get(base.casefold())
+    if hit:
+        return hit
+    stem = base.rsplit(".", 1)[0]
+    return by_stem.get(stem.casefold())
+
+
+def extract_signature_from_zip(data: bytes, *, filename: str = "") -> dict:
+    """Extrai assinatura HTML/RTF/TXT + imagens originais de um pacote ZIP convertido para CID inline."""
+    from pathlib import PurePosixPath
+    from app.services.intelligence import zip_archive
+    entries, ignored = zip_archive.extract_safe_zip(data)
+    cfg = _parse_zip_config(entries)
+    by_path, by_name, by_stem = _index_zip_images(entries)
+    warnings: list[str] = []
+
+    html_entries = [e for e in entries if e["ext"] in (".html", ".htm")]
+    chosen_html = None
+    if cfg["html_file"] and html_entries:
+        want = cfg["html_file"].replace("\\", "/").lstrip("./").casefold()
+        chosen_html = next((e for e in html_entries if e["path"].casefold() == want or e["name"].casefold() == want), None)
+    if chosen_html is None and html_entries:
+        chosen_html = sorted(
+            html_entries,
+            key=lambda e: (
+                0 if any(tok in e["name"].casefold() for tok in ("assinatura", "signature")) else 1,
+                e["path"].count("/"),
+                e["name"].casefold(),
+            ),
+        )[0]
+
+    assets: list[dict] = []
+    seen_cid: set[str] = set()
+
+    def add_asset(entry: dict, desired_cid: str = "") -> str:
+        digest = hashlib.sha256(entry["data"]).hexdigest()
+        ext = entry["media_type"].split("/")[-1].replace("jpeg", "jpg")
+        stem = re.sub(r"[^A-Za-z0-9._-]", "_", entry["name"].rsplit(".", 1)[0])[:32] or "img"
+        cid = _norm_cid(desired_cid) or f"{stem}-{digest[:8]}@prm.local"
+        if cid.casefold() not in seen_cid and len(assets) < MAX_ASSETS:
+            seen_cid.add(cid.casefold())
+            assets.append({
+                "content_id": cid,
+                "name": entry["name"],
+                "content_type": entry["media_type"],
+                "content_base64": base64.b64encode(entry["data"]).decode("ascii"),
+                "size": entry["size"],
+                "sha256": digest,
+                "is_inline": True,
+            })
+        return cid
+
+    if chosen_html is not None:
+        raw_html = file_store._decode(chosen_html["data"])
+        html_dir = str(PurePosixPath(chosen_html["path"]).parent)
+        html_dir = "" if html_dir == "." else html_dir
+
+        def rewrite_src(match):
+            prefix, raw_src, suffix = match.group(1), unescape(match.group(2)).strip(), match.group(3)
+            lower = raw_src.lower()
+            if lower.startswith("data:"):
+                return match.group(0)
+            if lower.startswith("cid:"):
+                cid_val = _norm_cid(raw_src[4:])
+                mapped_ref = cfg["cid_to_path"].get(cid_val.casefold())
+                img = (_match_zip_image(mapped_ref, html_dir, by_path, by_name, by_stem) if mapped_ref else None) \
+                    or _match_zip_image(cid_val.split("@", 1)[0], html_dir, by_path, by_name, by_stem)
+                if img:
+                    final_cid = add_asset(img, cid_val)
+                    return f"{prefix}cid:{final_cid}{suffix}"
+                return match.group(0)
+            if lower.startswith(("http://", "https://")):
+                return match.group(0)
+            img = _match_zip_image(raw_src, html_dir, by_path, by_name, by_stem)
+            if img:
+                hint_cid = cfg["path_to_cid"].get(img["path"].casefold()) or cfg["path_to_cid"].get(img["name"].casefold()) or ""
+                final_cid = add_asset(img, hint_cid)
+                return f"{prefix}cid:{final_cid}{suffix}"
+            warnings.append(f"Imagem referenciada no HTML não encontrada no ZIP: {raw_src[:120]}.")
+            return match.group(0)
+
+        rewritten = re.sub(r"""(<img\b[^>]*\bsrc\s*=\s*["']?)([^"'\s>]+)(["']?)""", rewrite_src, raw_html, flags=re.I)
+        clean_html, data_assets, san_warn = sanitize_signature_html(rewritten)
+        warnings.extend(san_warn)
+        for da in data_assets:
+            if da["content_id"].casefold() not in seen_cid and len(assets) < MAX_ASSETS:
+                seen_cid.add(da["content_id"].casefold())
+                assets.append(da)
+        plain = html_to_plain(clean_html)
+    else:
+        txt_entries = [e for e in entries if e["ext"] in (".rtf", ".txt")]
+        if not txt_entries:
+            raise ToolError("O pacote ZIP não contém arquivo HTML, HTM, RTF ou TXT para a assinatura.")
+        chosen_txt = sorted(txt_entries, key=lambda e: (0 if e["ext"] == ".txt" else 1, e["path"].count("/")))[0]
+        raw_text = file_store._decode(chosen_txt["data"])
+        plain = file_store._rtf_to_plain(raw_text) if chosen_txt["ext"] == ".rtf" else raw_text.strip()
+        clean_html = text_to_safe_html(plain)
+
+    # Inclui imagens restantes do ZIP apenas se o HTML já as referenciou (ou se não houver nenhuma vinculada e usuário enviar)
+    validated_assets = _validate_asset_inputs(assets)
+    suggested_name = cfg["nome"] or (cfg["empresa"] or "") or Path_stem(filename) or "Outlook ZIP"
+    return {
+        "html": clean_html,
+        "texto": plain,
+        "assets": validated_assets,
+        "imagens_inline": [{"nome": a["name"], "content_id": a["content_id"], "tipo": a["content_type"], "tamanho": a["size"]} for a in validated_assets],
+        "avisos": warnings,
+        "html_doc": build_preview_doc("", clean_html, validated_assets),
+        "nome_sugerido": suggested_name[:160],
+        "empresa_sugerida": cfg["empresa"][:120],
+        "conta_email_sugerida": cfg["conta_email"][:320],
+        "arquivos_zip": [e["path"] for e in entries],
+        "ignorados": ignored,
+    }
+
+
+def Path_stem(filename: str) -> str:
+    if not filename:
+        return ""
+    base = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    return base.rsplit(".", 1)[0]
+
+
+def _extract_from_uploaded_file(ctx, file_id: uuid.UUID) -> dict:
     row = ctx.db.scalar(
         select(IntelligenceFile).where(
             IntelligenceFile.id == file_id,
@@ -1059,11 +1246,28 @@ def _extract_from_uploaded_file(ctx, file_id: uuid.UUID) -> tuple[str, str, list
     if row is None or (ctx.conversation_id and row.conversation_id != ctx.conversation_id):
         raise ToolError("Arquivo anexo não encontrado nesta conversa.")
     raw = file_store.path_for(ctx.settings, row).read_bytes()
+    if row.kind == "zip" or row.name.lower().endswith(".zip"):
+        try:
+            ext = extract_signature_from_zip(raw, filename=row.name)
+        except file_store.FileRejected as exc:
+            raise ToolError(str(exc)) from exc
+        return {
+            "html": ext["html"],
+            "texto": ext["texto"],
+            "assets": ext["assets"],
+            "warnings": ext["avisos"],
+            "account_email": ext["conta_email_sugerida"],
+            "company_label": ext["empresa_sugerida"],
+            "suggested_name": ext["nome_sugerido"],
+        }
     decoded = file_store._decode(raw)
     if row.media_type == "text/html" or row.name.lower().endswith((".htm", ".html")):
-        clean, assets, _ = sanitize_signature_html(decoded)
-        return clean, html_to_plain(clean), assets
-    return text_to_safe_html(decoded), decoded.strip(), []
+        clean, assets, warnings = sanitize_signature_html(decoded)
+        return {"html": clean, "texto": html_to_plain(clean), "assets": assets, "warnings": warnings,
+                "account_email": "", "company_label": "", "suggested_name": Path_stem(row.name)}
+    plain = file_store._rtf_to_plain(decoded) if row.name.lower().endswith(".rtf") else decoded.strip()
+    return {"html": text_to_safe_html(plain), "texto": plain, "assets": [], "warnings": [],
+            "account_email": "", "company_label": "", "suggested_name": Path_stem(row.name)}
 
 
 # ------------------------------------------------------------------------------------------------ ferramentas do chat
@@ -1158,15 +1362,17 @@ def _resolve_save_payload(ctx, args: SaveSignatureArgs) -> dict:
             "warnings": ext["avisos"],
         }
     if args.arquivo_id:
-        clean_html, plain, assets = _extract_from_uploaded_file(ctx, args.arquivo_id)
+        ext = _extract_from_uploaded_file(ctx, args.arquivo_id)
         return {
-            "html": clean_html,
-            "texto": plain,
-            "assets": assets,
-            "account_email": args.conta_email,
+            "html": ext["html"],
+            "texto": ext["texto"],
+            "assets": ext["assets"],
+            "account_email": args.conta_email or ext["account_email"],
+            "company_label": args.empresa or ext["company_label"],
+            "suggested_name": ext["suggested_name"],
             "source_kind": "upload",
             "source_ref": str(args.arquivo_id),
-            "warnings": [],
+            "warnings": ext["warnings"],
         }
     clean_html, data_assets, warnings = sanitize_signature_html(args.html) if (args.html or "").strip() else ("", [], [])
     if not clean_html and (args.texto or "").strip():
@@ -1187,6 +1393,8 @@ def _resolve_save_payload(ctx, args: SaveSignatureArgs) -> dict:
 
 def _save_sig_preview(ctx, args: SaveSignatureArgs):
     payload = _resolve_save_payload(ctx, args)
+    sig_name = args.nome if (args.nome and args.nome != "Principal") else (payload.get("suggested_name") or args.nome)
+    sig_company = args.empresa or payload.get("company_label") or ""
     verb = "Atualizar" if args.assinatura_id else "Salvar"
     rules = []
     if args.usar_novos:
@@ -1194,8 +1402,8 @@ def _save_sig_preview(ctx, args: SaveSignatureArgs):
     if args.usar_respostas:
         rules.append("respostas")
     summary = (
-        f"{verb} assinatura “{args.nome}”"
-        + (f" ({args.empresa})" if args.empresa else "")
+        f"{verb} assinatura “{sig_name}”"
+        + (f" ({sig_company})" if sig_company else "")
         + (f" — {', '.join(rules)}" if rules else " — apenas manual")
         + (f" · {len(payload['assets'])} imagem(ns) inline" if payload["assets"] else "")
     )
@@ -1203,8 +1411,8 @@ def _save_sig_preview(ctx, args: SaveSignatureArgs):
         "summary": summary,
         "preview": {
             "kind": "signature",
-            "name": args.nome,
-            "company": args.empresa,
+            "name": sig_name,
+            "company": sig_company,
             "account_email": payload["account_email"],
             "auto_include": args.incluir_automaticamente,
             "use_for_new": args.usar_novos,
@@ -1217,16 +1425,18 @@ def _save_sig_preview(ctx, args: SaveSignatureArgs):
 
 def _save_sig_tool(ctx, args: SaveSignatureArgs):
     payload = _resolve_save_payload(ctx, args)
+    sig_name = args.nome if (args.nome and args.nome != "Principal") else (payload.get("suggested_name") or args.nome)
+    sig_company = args.empresa or payload.get("company_label") or ""
     saved = save_signature(
         ctx.db,
         ctx.user,
-        name=args.nome,
+        name=sig_name,
         html_body=payload["html"],
         text_body=payload["texto"],
         assets=payload["assets"],
         signature_id=args.assinatura_id,
         account_email=payload["account_email"],
-        company_label=args.empresa,
+        company_label=sig_company,
         use_for_new=args.usar_novos,
         use_for_replies=args.usar_respostas,
         auto_include=args.incluir_automaticamente,
@@ -1270,7 +1480,7 @@ def local_signature_tools() -> list[Tool]:
         Tool("outlook_consultar_assinaturas", "Lista as assinaturas de e-mail salvas pelo próprio funcionário no PRM.",
              ListSignaturesArgs, "read", _list_sigs_tool, "Consultando suas assinaturas"),
         Tool("outlook_salvar_assinatura", "Salva ou atualiza a assinatura de e-mail do funcionário (de Itens Enviados via "
-             "email_origem_id, de anexo .htm/.txt via arquivo_id, ou HTML/texto exato). Sempre exibe prévia renderizada e pede confirmação.",
+             "email_origem_id, de anexo .zip/.htm/.html/.rtf/.txt via arquivo_id, ou HTML/texto exato). Sempre exibe prévia renderizada e pede confirmação.",
              SaveSignatureArgs, "write", _save_sig_tool, "Preparando prévia da assinatura", _save_sig_preview, always_confirm=True),
         Tool("outlook_gerenciar_assinatura", "Altera preferências (novos e-mails, respostas, inclusão automática, empresa, conta) "
              "ou remove uma assinatura do funcionário. Sempre pede confirmação.",

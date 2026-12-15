@@ -238,6 +238,8 @@ def select_tools_for_turn(
             domain_scores.append((5, "agenda_reunioes"))
         elif any(w in hay for w in ("cnpj", "fornecedor", "cartao", "cadastro", "ficha")):
             domain_scores.append((5, "fornecedores_write"))
+        elif any(w in hay for w in ("assinatura", "signature", "outlook", "zip", "htm", "html")):
+            domain_scores.append((8, "outlook_contatos"))
 
     domain_scores.sort(key=lambda item: (-item[0], item[1]))
     chosen_domains = [d for _, d in domain_scores[:3]]

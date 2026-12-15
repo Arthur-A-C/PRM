@@ -158,6 +158,7 @@ html:root .intel .intel-sig-status.is-error { color: var(--cc-alert); }
 html:root .intel .intel-sig-import { margin-bottom: .75rem; padding: .55rem .7rem; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface-2); font-size: .82rem; }
 html:root .intel .intel-sig-import summary { cursor: pointer; font-weight: 600; color: var(--cc-ink); }
 html:root .intel .intel-sig-import-bar { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .5rem; }
+html:root .intel label.intel-btn { display: inline-flex; align-items: center; width: auto; }
 html:root .intel .intel-sig-sent-list { display: grid; gap: .4rem; max-height: 180px; margin: .5rem 0 0; padding: 0; overflow-y: auto; list-style: none; }
 html:root .intel .intel-sig-sent-item { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .45rem .6rem; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); }
 html:root .intel .intel-sig-sent-meta { display: grid; gap: .15rem; min-width: 0; font-size: .78rem; }

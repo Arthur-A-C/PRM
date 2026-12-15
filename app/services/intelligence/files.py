@@ -1,6 +1,6 @@
 """Anexos do PRM Intelligence: validação pelo conteúdo (não pela extensão), armazenamento fora do banco e extração de texto.
 
-Tipos aceitos: imagens (PNG, JPEG, WEBP, GIF), PDF, planilhas (XLSX, CSV), documentos (DOCX, HTML/HTM, TXT, MD).
+Tipos aceitos: imagens (PNG, JPEG, WEBP, GIF), PDF, planilhas (XLSX, CSV), documentos (DOCX, HTML/HTM, XML, JSON, RTF, TXT, MD) e pacotes ZIP seguros.
 Imagens e PDF vão ao modelo como imagem/documento na mensagem em que foram enviados; o texto extraído (PDF, planilha,
 documento) fica guardado para a ferramenta ``ler_anexo`` consultar depois. Tudo é dado do funcionário, nunca instrução.
 """
@@ -19,7 +19,7 @@ from app.models.intelligence import IntelligenceFile
 
 IMAGE_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif", b"GIF89a": "image/gif"}
 TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".vtt": "text/vtt",
-              ".html": "text/html", ".htm": "text/html"}
+              ".html": "text/html", ".htm": "text/html", ".xml": "application/xml", ".rtf": "application/rtf"}
 
 
 # Arquivos compactados (XLSX/DOCX): limites contra "bomba de descompressão".
@@ -74,15 +74,21 @@ def _detect(name: str, data: bytes):
     if data.startswith(b"%PDF-"):
         return "pdf", "application/pdf"
     if data.startswith(b"PK\x03\x04"):
+        if suffix == ".zip":
+            from app.services.intelligence import zip_archive
+            zip_archive.extract_safe_zip(data)
+            return "zip", "application/zip"
         names = set(_safe_zip(data).namelist())
         if "xl/workbook.xml" in names and suffix == ".xlsx":
             return "sheet", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if "word/document.xml" in names and suffix == ".docx":
             return "document", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        raise FileRejected("Formato compactado não aceito. Envie XLSX, DOCX, PDF, CSV, TXT ou imagens.")
+        raise FileRejected("Formato compactado não aceito. Envie ZIP, XLSX, DOCX, PDF, CSV, TXT ou imagens.")
     if data.startswith(b"\xd0\xcf\x11\xe0"):
         raise FileRejected("Formatos antigos do Office (.xls/.doc) não são aceitos; salve como .xlsx ou .docx.")
     if suffix in TEXT_TYPES:
+        if suffix == ".rtf" and not data.lstrip()[:20].lower().startswith(b"{\\rtf"):
+            raise FileRejected("Arquivo .rtf inválido.")
         enc = _unicode_bom_encoding(data)
         if enc:
             try:
@@ -94,7 +100,7 @@ def _detect(name: str, data: bytes):
         elif b"\x00" in data[:4096]:
             raise FileRejected("O arquivo de texto parece binário.")
         return ("sheet" if suffix == ".csv" else "text"), TEXT_TYPES[suffix]
-    raise FileRejected("Tipo de arquivo não aceito. Envie imagens, PDF, XLSX, CSV, DOCX, HTML, TXT ou MD.")
+    raise FileRejected("Tipo de arquivo não aceito. Envie imagens, PDF, XLSX, CSV, DOCX, HTML, XML, JSON, RTF, TXT, MD ou ZIP.")
 
 
 def _decode(data: bytes) -> str:
@@ -136,9 +142,26 @@ def _extract_html(raw_html: str, limit: int) -> str:
     return (plain or clean_html)[:limit]
 
 
+def _rtf_to_plain(raw_rtf: str) -> str:
+    """Extrai texto legível de RTF sem depender de binários externos."""
+    text = re.sub(r"\{\\\*(?:[^{}]|\{[^{}]*\})*\}", " ", raw_rtf or "", flags=re.S)
+    text = re.sub(r"\{\\(?:fonttbl|colortbl|stylesheet|info|pict|object|header[a-z]*|footer[a-z]*)\b(?:[^{}]|\{[^{}]*\})*\}", " ", text, flags=re.I | re.S)
+    text = re.sub(r"\\'([0-9a-fA-F]{2})", lambda m: bytes.fromhex(m.group(1)).decode("cp1252", "replace"), text)
+    text = re.sub(r"\\u(-?\d+)\??", lambda m: chr(int(m.group(1)) & 0xFFFF), text)
+    text = re.sub(r"\\(?:par|line)\b\s*", "\n", text)
+    text = re.sub(r"\\tab\b\s*", "\t", text)
+    text = re.sub(r"\\[a-zA-Z]+-?\d*\s?|\\[^a-zA-Z\n]", "", text)
+    text = text.replace("{", "").replace("}", "")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def _extract(kind, media, data: bytes, limit: int) -> str:
     if kind == "image":
         return ""
+    if kind == "zip":
+        from app.services.intelligence import zip_archive
+        return zip_archive.summarize_zip(data, limit=limit)
     if kind == "pdf":
         import pymupdf
         try:
@@ -198,6 +221,8 @@ def _extract(kind, media, data: bytes, limit: int) -> str:
         return unescape(text)[:limit]
     if media == "text/html":
         return _extract_html(_decode(data), limit)
+    if media == "application/rtf":
+        return _rtf_to_plain(_decode(data))[:limit]
     return _decode(data)[:limit]
 
 

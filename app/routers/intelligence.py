@@ -58,7 +58,7 @@ def config(auth: CurrentAuth, db: DbSession, settings: AppSettings):
             "daily_requests": settings.intelligence_daily_requests_per_user, "user": {"name": auth.user.name, "role": auth.user.role},
             "suggestions": SUGGESTIONS["gestor" if auth.user.role in MANAGERS else "vendedor"],
             "files": {"max_mb": settings.intelligence_max_file_mb, "max_per_message": settings.intelligence_max_files_per_message,
-                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.html,.htm,.vtt"},
+                      "accept": ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.csv,.docx,.txt,.md,.html,.htm,.xml,.json,.rtf,.vtt,.zip"},
             "usage_today": {"perguntas": today["perguntas"], "custo_usd": today["custo_usd"]},
             "memories_count": memory_store.count_memories(db, auth.user),
             "signatures_count": signature_store.count_signatures(db, auth.user),
@@ -351,6 +351,55 @@ def signatures_check_update(body: SignatureCheckUpdateInput, auth: CurrentAuth, 
     try:
         return signature_store.check_signature_update_from_sent(ctx, signature_id=body.assinatura_id, limite=body.limite)
     except ToolError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/signatures/import-file", dependencies=WRITE)
+def signatures_import_file(file: Annotated[UploadFile, File()], auth: CurrentAuth, settings: AppSettings):
+    limit = settings.intelligence_max_file_mb * 1024 * 1024
+    data = file.file.read(limit + 1)
+    if not data:
+        raise HTTPException(422, "Arquivo vazio.")
+    if len(data) > limit:
+        raise HTTPException(422, f"Arquivo maior que {settings.intelligence_max_file_mb} MB.")
+    name = (file.filename or "assinatura").strip()
+    lower = name.lower()
+    try:
+        if data.startswith(b"PK\x03\x04") or lower.endswith(".zip"):
+            if not lower.endswith(".zip"):
+                raise file_store.FileRejected("Para pacote de assinatura compactado, envie um arquivo .zip.")
+            return signature_store.extract_signature_from_zip(data, filename=name)
+        if lower.endswith((".htm", ".html")):
+            decoded = file_store._decode(data)
+            clean, assets, warnings = signature_store.sanitize_signature_html(decoded)
+            return {
+                "html": clean,
+                "texto": signature_store.html_to_plain(clean),
+                "assets": assets,
+                "imagens_inline": [{"nome": a["name"], "content_id": a["content_id"], "tipo": a["content_type"], "tamanho": a["size"]} for a in assets],
+                "avisos": warnings,
+                "html_doc": signature_store.build_preview_doc("", clean, assets),
+                "nome_sugerido": signature_store.Path_stem(name) or "HTML",
+                "empresa_sugerida": "",
+                "conta_email_sugerida": "",
+            }
+        if lower.endswith((".txt", ".rtf")):
+            decoded = file_store._decode(data)
+            plain = file_store._rtf_to_plain(decoded) if lower.endswith(".rtf") else decoded.strip()
+            clean = signature_store.text_to_safe_html(plain)
+            return {
+                "html": clean,
+                "texto": plain,
+                "assets": [],
+                "imagens_inline": [],
+                "avisos": [],
+                "html_doc": signature_store.build_preview_doc("", clean, []),
+                "nome_sugerido": signature_store.Path_stem(name) or "Texto",
+                "empresa_sugerida": "",
+                "conta_email_sugerida": "",
+            }
+        raise file_store.FileRejected("Envie um pacote .zip ou arquivo .htm, .html, .rtf ou .txt da assinatura.")
+    except (file_store.FileRejected, ToolError) as exc:
         raise HTTPException(422, str(exc)) from exc
 
 

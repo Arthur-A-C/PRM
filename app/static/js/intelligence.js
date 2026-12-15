@@ -570,6 +570,56 @@
         });
       } catch (e) { sigSentList.replaceChildren(el("li", "intel-list-empty", e.message)); }
     };
+    const importFileInput = $("[data-intel-sig-import-file]");
+    if (importFileInput) importFileInput.onchange = async () => {
+      const f = importFileInput.files && importFileInput.files[0]; importFileInput.value = "";
+      if (!f) return;
+      saySig(`Processando ${f.name}…`); sigExtracted.replaceChildren(); sigExtracted.hidden = true;
+      try {
+        const fd = new FormData(); fd.append("file", f);
+        const resp = await fetch(`${API}/signatures/import-file`, {method: "POST", credentials: "same-origin", headers: {"X-CSRF-Token": csrf()}, body: fd});
+        const ext = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(typeof ext.detail === "string" ? ext.detail : `Erro ${resp.status}`);
+        sigExtracted.hidden = false;
+        sigExtracted.append(el("p", "intel-side-note", `Pacote pronto: ${ext.nome_sugerido || f.name} · ${(ext.imagens_inline || []).length} imagem(ns) inline CID`));
+        if ((ext.avisos || []).length) sigExtracted.append(el("p", "intel-side-note", ext.avisos.join(" ")));
+        const fr = document.createElement("iframe");
+        fr.className = "intel-preview-frame"; fr.setAttribute("sandbox", ""); fr.setAttribute("referrerpolicy", "no-referrer"); fr.srcdoc = ext.html_doc;
+        const bar = el("div", "intel-card-actions");
+        const saveNowBtn = el("button", "intel-btn is-primary", "Confirmar e salvar assinatura"); saveNowBtn.type = "button";
+        saveNowBtn.onclick = async () => {
+          saveNowBtn.disabled = true;
+          try {
+            await api("/signatures", {method: "POST", body: JSON.stringify({
+              nome: ext.nome_sugerido || "Outlook",
+              empresa: ext.empresa_sugerida || "",
+              conta_email: ext.conta_email_sugerida || "",
+              html: ext.html || "",
+              texto: ext.texto || "",
+              assets: (ext.assets || []).map(a => ({content_id: a.content_id, name: a.name, content_type: a.content_type, content_base64: a.content_base64})),
+              origem: "upload",
+              referencia: f.name.slice(0, 150),
+            })});
+            sigExtracted.hidden = true; sigExtracted.replaceChildren();
+            saySig("Assinatura importada e salva com as imagens inline.", "ok");
+            await loadSignatures();
+          } catch (e) { saySig(e.message, "error"); saveNowBtn.disabled = false; }
+        };
+        const editBtn = el("button", "intel-btn", "Ajustar no formulário antes de salvar"); editBtn.type = "button";
+        editBtn.onclick = () => {
+          editingSigId = null; sigFormTitle.textContent = "Revisar assinatura importada do arquivo";
+          sigName.value = ext.nome_sugerido || "Outlook"; sigCompany.value = ext.empresa_sugerida || "";
+          sigAccount.value = ext.conta_email_sugerida || ""; sigHtml.value = ext.html || ext.texto || "";
+          draftAssets = (ext.assets || []).map(a => ({content_id: a.content_id, name: a.name, content_type: a.content_type, content_base64: a.content_base64}));
+          draftSourceKind = "upload"; draftSourceRef = f.name.slice(0, 150);
+          sigAssetsLbl.textContent = `${draftAssets.length} imagem(ns) inline extraída(s)`; sigCancelBtn.hidden = false;
+          saySig("Assinatura carregada no formulário abaixo. Clique em Salvar assinatura para confirmar.", "ok");
+        };
+        bar.append(saveNowBtn, editBtn);
+        sigExtracted.append(fr, bar);
+        saySig("");
+      } catch (e) { saySig(e.message, "error"); }
+    };
     const checkUpdateBtn = $("[data-intel-sig-check-update]");
     if (checkUpdateBtn) checkUpdateBtn.onclick = async () => {
       checkUpdateBtn.disabled = true; saySig("Comparando assinatura salva com os e-mails recentes do Outlook…");
