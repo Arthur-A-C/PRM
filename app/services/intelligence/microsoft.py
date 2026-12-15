@@ -31,7 +31,7 @@ from urllib.parse import quote, urlencode
 from pydantic import Field
 from sqlalchemy import select
 
-from app.models.intelligence import IntelligenceExternalAccount
+from app.models.intelligence import IntelligenceEmailSignature, IntelligenceExternalAccount
 from app.services.intelligence.tools import Args, Tool, ToolError, ZONE
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -168,8 +168,11 @@ def finish(db, settings, user, code, state, cookie):
     tokens = _token_request(settings, {"grant_type": "authorization_code", "code": code, "code_verifier": data["v"],
                                        "redirect_uri": settings.intelligence_ms_redirect_uri.strip(), "scope": " ".join(scopes(settings))})
     claims = _claims(tokens.get("id_token", ""))
-    account = db.scalar(select(IntelligenceExternalAccount).where(IntelligenceExternalAccount.user_id == user.id,
-                                                                  IntelligenceExternalAccount.provider == PROVIDER))
+    account = db.scalar(select(IntelligenceExternalAccount).where(
+        IntelligenceExternalAccount.user_id == user.id,
+        IntelligenceExternalAccount.organization_id == user.organization_id,
+        IntelligenceExternalAccount.provider == PROVIDER,
+    ))
     if account is None:
         account = IntelligenceExternalAccount(organization_id=user.organization_id, user_id=user.id, provider=PROVIDER)
         db.add(account)
@@ -178,8 +181,27 @@ def finish(db, settings, user, code, state, cookie):
     account.account_name = (claims.get("name") or "")[:200]
     account.account_kind = "pessoal" if claims.get("tid") == PERSONAL_TENANT else "corporativa"
     account.last_error = ""
+    db.flush()
+    _sync_signatures_on_connect(db, user, account)
     db.commit()
     return account
+
+
+def _sync_signatures_on_connect(db, user, account: IntelligenceExternalAccount) -> None:
+    """Revincula assinaturas do mesmo e-mail e desvincula assinaturas de outra conta sem apagá-las."""
+    new_email = (account.account_email or "").strip().casefold()
+    if not new_email:
+        return
+    sigs = db.scalars(select(IntelligenceEmailSignature).where(
+        IntelligenceEmailSignature.organization_id == user.organization_id,
+        IntelligenceEmailSignature.user_id == user.id,
+    ))
+    for sig in sigs:
+        sig_email = (sig.account_email or "").strip().casefold()
+        if sig_email == new_email:
+            sig.account_id = account.id
+        elif sig.account_id == account.id and sig_email:
+            sig.account_id = None
 
 
 def _store(settings, account, tokens):
@@ -204,10 +226,23 @@ def account_for(db, user):
 
 def disconnect(db, user):
     account = account_for(db, user)
-    if account is not None:
-        db.delete(account)  # apaga os tokens; a revogação total é feita pelo funcionário em myaccount.microsoft.com
-        db.commit()
-    return account is not None
+    if account is None:
+        return False
+    account_email = (account.account_email or "").strip().casefold()[:320]
+    sigs = list(db.scalars(select(IntelligenceEmailSignature).where(
+        IntelligenceEmailSignature.organization_id == user.organization_id,
+        IntelligenceEmailSignature.user_id == user.id,
+        IntelligenceEmailSignature.account_id == account.id,
+    )))
+    for sig in sigs:
+        # Mantém a assinatura vinculada ao e-mail original para nunca vazar para outra conta conectada depois.
+        if account_email and not (sig.account_email or "").strip():
+            sig.account_email = account_email
+        sig.account_id = None
+    db.flush()
+    db.delete(account)  # apaga só os tokens; não remove assinaturas, conversas, memórias nem dados do Outlook
+    db.commit()
+    return True
 
 
 def status(db, settings, user):

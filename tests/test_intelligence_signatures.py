@@ -384,3 +384,203 @@ def test_no_silent_degradation_and_employee_isolation(world, monkeypatch):
     res_confirm = w.client.post(f"/api/v1/intelligence/actions/{card_id}/confirm", headers=H).json()
     assert res_confirm["status"] == "falhou" and "alterados depois da prévia" in res_confirm["error"]
     assert not any(p.endswith("/sendMail") for _, p in calls)
+
+
+def _connect_email(w, email: str, *, kind: str = "pessoal", reauth: bool = False):
+    tid = microsoft.PERSONAL_TENANT if kind == "pessoal" else "51751dcb-745e-4454-b778-703c2134994e"
+
+    def entra(request):
+        return httpx2.Response(200, json={
+            "access_token": "AT-" + uuid.uuid4().hex,
+            "refresh_token": "RT-" + uuid.uuid4().hex,
+            "expires_in": 3600,
+            "scope": "User.Read offline_access Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.ReadWrite",
+            "id_token": _jwt({"preferred_username": email, "name": email.split("@")[0], "tid": tid}),
+        })
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(entra)
+    url = "/api/v1/intelligence/microsoft/connect" + ("?reauth=1" if reauth else "")
+    start = w.client.get(url, follow_redirects=False)
+    assert start.status_code == 303
+    query = parse_qs(urlsplit(start.headers["location"]).query)
+    cb = w.client.get("/api/v1/intelligence/microsoft/callback", params={"code": "c0de", "state": query["state"][0]}, follow_redirects=False)
+    assert cb.headers["location"] == "/intelligence?microsoft=conectado"
+
+
+def test_disconnect_with_fk_enforcement_preserves_signatures_conversations_and_memories(world, monkeypatch):
+    """Reproduz o cenário do erro 500 no PostgreSQL (FK ativa) e garante desconexão limpa preservando dados."""
+    from datetime import datetime, timezone
+    from sqlalchemy import event, text
+    from app.models.intelligence import IntelligenceConversation, IntelligenceMemory, IntelligenceMessage
+
+    w = world
+    if w.engine.dialect.name == "sqlite":
+        @event.listens_for(w.engine, "connect")
+        def _fk_on(dbapi_conn, _rec):
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.close()
+        with w.engine.connect() as conn:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+
+    ms_settings(w)
+    _connect_email(w, "kaue-hoinatz@hotmail.com", kind="pessoal")
+
+    # Cria assinatura com imagem inline + segunda assinatura sem account_email explícito (vinculada por account_id)
+    s1 = w.client.post("/api/v1/intelligence/signatures", headers=H, json={
+        "nome": "Pessoal Outlook", "empresa": "Choice",
+        "html": '<p>Kauê<br><img src="cid:logo@hotmail" alt="Logo"></p>',
+        "assets": [{"content_id": "logo@hotmail", "name": "logo.png", "content_type": "image/png", "content_base64": _b64(PNG_1)}],
+    })
+    assert s1.status_code == 201, s1.text
+    s2 = w.client.post("/api/v1/intelligence/signatures", headers=H, json={
+        "nome": "Legada sem email", "html": "<p>Assinatura legada</p>",
+    })
+    assert s2.status_code == 201
+
+    with w.session() as db:
+        sig2 = db.get(IntelligenceEmailSignature, uuid.UUID(s2.json()["id"]))
+        sig2.account_email = ""  # simula assinatura vinculada apenas por account_id
+        conv = IntelligenceConversation(organization_id=w.org.id, user_id=w.manager.id, title="Conversa preservada")
+        db.add(conv)
+        db.flush()
+        db.add(IntelligenceMessage(organization_id=w.org.id, conversation_id=conv.id, user_id=w.manager.id, seq=1, role="user", text="Manter este histórico"))
+        db.add(IntelligenceMemory(organization_id=w.org.id, user_id=w.manager.id, category="preferencia", subject="SOMEH", content="Prioridade de acompanhamento"))
+        db.commit()
+
+    # Desconecta com FK enforcement ativado -> retorna 200 {"disconnected": True}
+    resp = w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H)
+    assert resp.status_code == 200 and resp.json() == {"disconnected": True}
+    assert w.client.get("/api/v1/intelligence/microsoft/status").json()["connected"] is False
+
+    # Segunda chamada é idempotente e não falha
+    resp2 = w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H)
+    assert resp2.status_code == 200 and resp2.json() == {"disconnected": False}
+
+    with w.session() as db:
+        assert db.scalar(select(IntelligenceExternalAccount).where(IntelligenceExternalAccount.user_id == w.manager.id)) is None
+        sigs = list(db.scalars(select(IntelligenceEmailSignature).where(IntelligenceEmailSignature.user_id == w.manager.id)))
+        assert len(sigs) == 2
+        assert all(s.account_id is None for s in sigs)
+        assert all(s.account_email == "kaue-hoinatz@hotmail.com" for s in sigs)
+        assert db.scalar(select(IntelligenceEmailSignatureAsset).where(IntelligenceEmailSignatureAsset.signature_id == uuid.UUID(s1.json()["id"]))) is not None
+        assert db.scalar(select(IntelligenceConversation).where(IntelligenceConversation.user_id == w.manager.id, IntelligenceConversation.title == "Conversa preservada")) is not None
+        assert db.scalar(select(IntelligenceMessage).where(IntelligenceMessage.user_id == w.manager.id, IntelligenceMessage.text == "Manter este histórico")) is not None
+        assert db.scalar(select(IntelligenceMemory).where(IntelligenceMemory.user_id == w.manager.id, IntelligenceMemory.subject == "SOMEH")) is not None
+
+
+def test_disconnect_succeeds_with_expired_revoked_or_corrupted_tokens_without_graph_calls(world):
+    from datetime import datetime, timedelta, timezone
+
+    w = world
+    ms_settings(w)
+    _connect_email(w, "expirado@hotmail.com", kind="pessoal")
+
+    with w.session() as db:
+        acc = microsoft.account_for(db, w.manager)
+        acc.token_ciphertext = "ciphertext-corrompido-invalido"
+        acc.access_expires_at = datetime.now(timezone.utc) - timedelta(days=30)
+        acc.last_error = "AADSTS700082: refresh token expired or revoked"
+        db.commit()
+
+    def fail_if_called(_req):
+        pytest.fail("disconnect() nunca deve chamar Microsoft Entra/Graph")
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(fail_if_called)
+    resp = w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H)
+    assert resp.status_code == 200 and resp.json() == {"disconnected": True}
+    assert w.client.get("/api/v1/intelligence/microsoft/status").json()["connected"] is False
+
+
+def test_reconnect_corporate_account_after_disconnect_isolates_personal_signature(world):
+    w = world
+    ms_settings(w)
+    _connect_email(w, "kaue-hoinatz@hotmail.com", kind="pessoal")
+
+    personal = w.client.post("/api/v1/intelligence/signatures", headers=H, json={
+        "nome": "Pessoal Hotmail", "html": "<p>Assinatura Pessoal</p>",
+    })
+    assert personal.status_code == 201 and personal.json()["conta_email"] == "kaue-hoinatz@hotmail.com"
+
+    assert w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H).json() == {"disconnected": True}
+
+    # Conecta a conta corporativa logo em seguida
+    _connect_email(w, "kaue.borges@choicetech.com.br", kind="corporativa")
+    st = w.client.get("/api/v1/intelligence/microsoft/status").json()
+    assert st["connected"] is True and st["email"] == "kaue.borges@choicetech.com.br" and st["kind"] == "corporativa"
+
+    # A assinatura pessoal continua guardada com account_email original e NÃO é aplicada aos e-mails corporativos
+    sigs_list = w.client.get("/api/v1/intelligence/signatures").json()["items"]
+    assert len(sigs_list) == 1 and sigs_list[0]["conta_email"] == "kaue-hoinatz@hotmail.com"
+    with w.session() as db:
+        chosen, _ = signatures.resolve_signature(db, w.manager, account_email="kaue.borges@choicetech.com.br", for_reply=False)
+        assert chosen is None
+        p_row = db.get(IntelligenceEmailSignature, uuid.UUID(sigs_list[0]["id"]))
+        assert p_row.account_id is None
+
+    # Salva assinatura corporativa, desconecta e reconecta a pessoal: revincula apenas a assinatura do e-mail correspondente
+    corp = w.client.post("/api/v1/intelligence/signatures", headers=H, json={
+        "nome": "Choice Engenharia", "html": "<p>Kauê Borges - Choice</p>",
+    })
+    assert corp.status_code == 201 and corp.json()["conta_email"] == "kaue.borges@choicetech.com.br"
+
+    assert w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H).json() == {"disconnected": True}
+    _connect_email(w, "kaue-hoinatz@hotmail.com", kind="pessoal")
+    with w.session() as db:
+        acc = microsoft.account_for(db, w.manager)
+        p_row = db.get(IntelligenceEmailSignature, uuid.UUID(sigs_list[0]["id"]))
+        c_row = db.get(IntelligenceEmailSignature, uuid.UUID(corp.json()["id"]))
+        assert p_row.account_id == acc.id
+        assert c_row.account_id is None and c_row.account_email == "kaue.borges@choicetech.com.br"
+
+
+def test_disconnect_isolates_other_employees_and_stops_monitoring(world):
+    from datetime import datetime, timezone
+    from app.services.intelligence import proactive
+
+    w = world
+    ms_settings(w)
+
+    # Manager conecta e cria assinatura
+    w.state.user = w.manager
+    _connect_email(w, "gestora@choicetech.com.br", kind="corporativa")
+    w.client.post("/api/v1/intelligence/signatures", headers=H, json={"nome": "Sig Gestora", "html": "<p>Gestora</p>"})
+
+    # Seller conecta e cria assinatura
+    w.state.user = w.seller
+    _connect_email(w, "djerke@choicetech.com.br", kind="corporativa")
+    s_seller = w.client.post("/api/v1/intelligence/signatures", headers=H, json={"nome": "Sig Djerke", "html": "<p>Djerke</p>"}).json()
+
+    # Desconecta Manager -> Seller permanece 100% intacto
+    w.state.user = w.manager
+    assert w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H).json() == {"disconnected": True}
+
+    def fail_graph(_req):
+        pytest.fail("Usuário desconectado não deve disparar consultas ao Microsoft Graph")
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(fail_graph)
+    with w.session() as db:
+        # Monitoramento proativo para usuário desconectado não consulta o Outlook
+        proactive.run_for_user(db, w.state.settings, w.manager, now=datetime(2026, 12, 15, 14, 0, tzinfo=timezone.utc), check_outlook=True)
+        assert microsoft.account_for(db, w.manager) is None
+        seller_acc = microsoft.account_for(db, w.seller)
+        assert seller_acc is not None and seller_acc.account_email == "djerke@choicetech.com.br"
+        seller_sig = db.get(IntelligenceEmailSignature, uuid.UUID(s_seller["id"]))
+        assert seller_sig.account_id == seller_acc.id
+
+
+def test_disconnect_returns_friendly_error_message_on_db_failure(world, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    w = world
+    ms_settings(w)
+
+    def broken_disconnect(_db, _user):
+        raise OperationalError("DELETE FROM intelligence_external_accounts", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(microsoft, "disconnect", broken_disconnect)
+    resp = w.client.post("/api/v1/intelligence/microsoft/disconnect", headers=H)
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert "Não foi possível desconectar" in detail
+    assert "DELETE FROM" not in detail and "connection lost" not in detail

@@ -16,8 +16,10 @@
     const response = await fetch(API + path, {credentials: "same-origin", cache: "no-store", ...options,
       headers: {"X-CSRF-Token": csrf(), ...(options.body ? {"Content-Type": "application/json"} : {}), ...(options.headers || {})}});
     if (!response.ok) {
-      let detail = `Erro ${response.status}`;
-      try { const data = await response.json(); detail = typeof data.detail === "string" ? data.detail : detail; } catch (_) { /* corpo não JSON */ }
+      let detail = response.status >= 500
+        ? `Erro interno no servidor (HTTP ${response.status}). Tente novamente em instantes.`
+        : `Erro ${response.status}`;
+      try { const data = await response.json(); detail = typeof data.detail === "string" && data.detail ? data.detail : detail; } catch (_) { /* corpo não JSON */ }
       throw new Error(detail);
     }
     return response.status === 204 ? null : response.json();
@@ -339,9 +341,20 @@
       say(`Permissão Microsoft pendente (${ms.missing_scopes.join(", ")}). Clique em "Atualizar permissões" no topo para habilitar logotipos inline e encaminhamentos completos.`, "warn");
     }
   }
-  $("[data-intel-ms-disconnect]").onclick = async () => {
-    if (!confirm("Desconectar sua conta Microsoft do PRM Intelligence? Os acessos guardados serão apagados.")) return;
-    try { await api("/microsoft/disconnect", {method: "POST"}); paintMicrosoft(await api("/microsoft/status")); } catch (e) { say(e.message, "error"); }
+  const msDisconnectBtn = $("[data-intel-ms-disconnect]");
+  if (msDisconnectBtn) msDisconnectBtn.onclick = async () => {
+    if (!confirm("Desconectar sua conta Microsoft do PRM Intelligence? Os tokens de acesso serão apagados; suas assinaturas, conversas, memórias e e-mails do Outlook não serão apagados.")) return;
+    msDisconnectBtn.disabled = true;
+    try {
+      await api("/microsoft/disconnect", {method: "POST"});
+      paintMicrosoft(await api("/microsoft/status"));
+      await loadSignatures();
+      say("Conta Microsoft desconectada com segurança. Suas assinaturas, conversas e memórias foram preservadas; você já pode conectar outra conta.", "ok");
+    } catch (e) {
+      say(`Não foi possível desconectar a conta Microsoft: ${e.message}`, "error");
+    } finally {
+      msDisconnectBtn.disabled = false;
+    }
   };
   $("[data-intel-toggle]").onclick = () => root.classList.toggle("is-side-open");
   const proBox = $("[data-intel-proactive]");

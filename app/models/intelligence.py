@@ -244,7 +244,7 @@ class IntelligenceEmailSignature(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
-    account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intelligence_external_accounts.id"), nullable=True, index=True)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intelligence_external_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
     account_email: Mapped[str] = mapped_column(String(320), default="")
     company_label: Mapped[str] = mapped_column(String(120), default="")
     name: Mapped[str] = mapped_column(String(160), default="Principal")

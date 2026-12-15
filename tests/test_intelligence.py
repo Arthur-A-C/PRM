@@ -376,20 +376,22 @@ def test_migration_matches_models(world):
     for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation",
                  "20261212_0030_intelligence_memory_and_calendar_sync",
                  "20261214_0031_intelligence_proactive_and_scheduling",
-                 "20261215_0032_intelligence_email_signatures"):
+                 "20261215_0032_intelligence_email_signatures",
+                 "20261215_0033_signature_account_fk_set_null"):
         spec = importlib.util.spec_from_file_location(name, Path(f"migrations/versions/{name}.py"))
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         modules.append(module)
     assert modules[0].down_revision == "20261126_0027"
-    assert modules[1].down_revision == modules[0].revision
-    assert modules[2].down_revision == modules[1].revision
-    assert modules[3].down_revision == modules[2].revision
+    for prev, cur in zip(modules, modules[1:]):
+        assert cur.down_revision == prev.revision
     with fresh.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             for module in modules:
                 module.upgrade()
             for model in INTELLIGENCE_MODELS:
                 assert {c["name"] for c in inspect(connection).get_columns(model.__tablename__)} == set(model.__table__.columns.keys())
+            fks = {fk["name"]: fk for fk in inspect(connection).get_foreign_keys("intelligence_email_signatures")}
+            assert fks["fk_intel_sig_account_id"]["options"].get("ondelete") == "SET NULL"
             for module in reversed(modules):
                 module.downgrade()
             assert not [t for t in inspect(connection).get_table_names() if t.startswith("intelligence_")]

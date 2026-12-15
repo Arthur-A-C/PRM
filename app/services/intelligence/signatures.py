@@ -880,6 +880,7 @@ def save_signature(
     ms_account = db.scalar(
         select(IntelligenceExternalAccount).where(
             IntelligenceExternalAccount.user_id == user.id,
+            IntelligenceExternalAccount.organization_id == user.organization_id,
             IntelligenceExternalAccount.provider == "microsoft",
         )
     )

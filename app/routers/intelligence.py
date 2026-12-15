@@ -1,6 +1,7 @@
 """API do PRM Intelligence (interface única de conversa). Desligada por padrão: com PRM_INTELLIGENCE_ENABLED=false
 todas as rotas respondem 404 e o menu não aparece. A chave da API de IA e os tokens Microsoft ficam só no servidor."""
 import json
+import logging
 import uuid
 from datetime import date, datetime
 from typing import Annotated
@@ -8,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.dependencies import AppSettings, CurrentAuth, DbSession
@@ -15,6 +17,9 @@ from app.services.access import MANAGERS
 from app.services.intelligence import engine, files as file_store, memory as memory_store, microsoft, proactive as proactive_service, providers, signatures as signature_store, usage
 from app.services.intelligence.tools import ZONE, ToolContext, ToolError
 from app.services.security import secrets_match
+
+
+log = logging.getLogger("prm.intelligence.router")
 
 
 def enabled(settings: AppSettings):
@@ -211,7 +216,22 @@ def _callback(request, auth, db, settings):
 
 @router.post("/microsoft/disconnect", dependencies=WRITE)
 def microsoft_disconnect(auth: CurrentAuth, db: DbSession):
-    return {"disconnected": microsoft.disconnect(db, auth.user)}
+    try:
+        return {"disconnected": microsoft.disconnect(db, auth.user)}
+    except SQLAlchemyError as exc:
+        db.rollback()
+        log.exception("Falha de banco ao desconectar Microsoft para user=%s", auth.user.id)
+        raise HTTPException(
+            500,
+            "Não foi possível desconectar sua conta Microsoft devido a um vínculo pendente no banco. Tente novamente ou avise o suporte.",
+        ) from exc
+    except Exception as exc:
+        db.rollback()
+        log.exception("Erro inesperado ao desconectar Microsoft para user=%s", auth.user.id)
+        raise HTTPException(
+            500,
+            "Não foi possível desconectar sua conta Microsoft no momento. Tente novamente em instantes.",
+        ) from exc
 
 
 # ------------------------------------------------------------------------------------------------ Memória individual
