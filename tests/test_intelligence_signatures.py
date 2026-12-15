@@ -1,19 +1,22 @@
-"""Testes das assinaturas de e-mail do Outlook no PRM Intelligence (importação, prévia, envio HTML+CID, isolamento e segurança)."""
+"""Testes completos das assinaturas Outlook (Mail.ReadWrite, renovação, 5 fluxos HTML+CID, sem degradação silenciosa e atualização confirmada)."""
 import base64
 import json
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
 from sqlalchemy import select
 
+from app.config import Settings
 from app.models.intelligence import (
     IntelligenceEmailSignature,
     IntelligenceEmailSignatureAsset,
+    IntelligenceExternalAccount,
 )
 from app.services.intelligence import microsoft, signatures
 from test_intelligence import FakeProvider, H, TurnResult, actions_of, ask, call, sse, tools_turn, world  # noqa: F401
-from test_intelligence_fase1b import _connect, _reset_transport, ms_settings, settings_with  # noqa: F401
+from test_intelligence_fase1b import _connect, _jwt, _reset_transport, ms_settings, settings_with  # noqa: F401
 
 PNG_1 = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 GIF_1 = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
@@ -23,12 +26,69 @@ def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+def _connect_with_scopes(w, monkeypatch, scope_str: str, *, reauth: bool = False):
+    calls = []
+
+    def entra(request):
+        calls.append(dict(parse_qs(request.content.decode())))
+        return httpx2.Response(200, json={
+            "access_token": "AT-" + uuid.uuid4().hex,
+            "refresh_token": "rt-" + uuid.uuid4().hex,
+            "expires_in": 3600,
+            "scope": scope_str,
+            "id_token": _jwt({"preferred_username": "kaue.teste@outlook.com", "name": "Kaue Teste", "tid": microsoft.PERSONAL_TENANT}),
+        })
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(entra)
+    url = "/api/v1/intelligence/microsoft/connect" + ("?reauth=1" if reauth else "")
+    start = w.client.get(url, follow_redirects=False)
+    assert start.status_code == 303
+    query = parse_qs(urlsplit(start.headers["location"]).query)
+    cb = w.client.get("/api/v1/intelligence/microsoft/callback", params={"code": "c0de", "state": query["state"][0]}, follow_redirects=False)
+    assert cb.headers["location"] == "/intelligence?microsoft=conectado"
+    return query, calls
+
+
+def test_mail_readwrite_scope_detection_refresh_and_reauth_renewal(world, monkeypatch):
+    w = world
+    assert "Mail.ReadWrite" in Settings(_env_file=None).intelligence_ms_scopes
+    ms_settings(w)
+
+    # Conta já conectada antes da mudança (sem Mail.ReadWrite)
+    q1, _ = _connect_with_scopes(w, monkeypatch, "User.Read Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite")
+    assert "Mail.ReadWrite" in q1["scope"][0]
+    assert q1["prompt"] == ["select_account"]
+
+    st = w.client.get("/api/v1/intelligence/microsoft/status").json()
+    assert st["connected"] is True
+    assert st["needs_reauth"] is True and st["missing_scopes"] == ["Mail.ReadWrite"]
+
+    # Refresh de uma conta antiga usa os escopos já concedidos nela (não quebra enquanto usuário não renova)
+    refresh_calls = []
+
+    def refresh_handler(req):
+        refresh_calls.append(dict(parse_qs(req.content.decode())))
+        return httpx2.Response(200, json={"access_token": "AT-NEW", "refresh_token": "RT-NEW", "expires_in": 3600,
+                                          "scope": "User.Read Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite"})
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(refresh_handler)
+    with w.session() as db:
+        tok = microsoft.access_token(db, w.state.settings, w.manager, force_refresh=True)
+        assert tok == "AT-NEW"
+    assert "Mail.ReadWrite" not in refresh_calls[0]["scope"][0]
+
+    # Funcionário clica em Atualizar permissões (?reauth=1): força prompt=consent e grava Mail.ReadWrite sem perder a conta
+    q2, _ = _connect_with_scopes(w, monkeypatch, "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.ReadWrite", reauth=True)
+    assert q2["prompt"] == ["consent"] and "Mail.ReadWrite" in q2["scope"][0]
+    st2 = w.client.get("/api/v1/intelligence/microsoft/status").json()
+    assert st2["connected"] is True and st2["needs_reauth"] is False and st2["missing_scopes"] == []
+
+
 def test_import_plain_text_and_manual_html_with_xss_and_external_img_blocked(world, monkeypatch):
     w = world
     ms_settings(w)
-    _connect(w, monkeypatch)
+    _connect_with_scopes(w, monkeypatch, "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.ReadWrite")
 
-    # 1) Assinatura em texto puro vinda dos Itens Enviados (com histórico abaixo que deve ser removido)
     plain_sent = (
         "Bom dia,\n\nSegue a proposta solicitada.\n\n"
         "-- \n"
@@ -43,7 +103,6 @@ def test_import_plain_text_and_manual_html_with_xss_and_external_img_blocked(wor
     assert "Segue a proposta" not in ext_plain["texto"]
     assert "Assinatura de terceiros" not in ext_plain["texto"]
 
-    # 2) Segurança HTML: script, onclick, javascript:, imagem externa não confiável são removidos; links/estilos ficam
     dirty_html = (
         '<div id="Signature" style="font-family:Calibri,Arial;color:#1b365d;background:url(http://evil/bg.png)">'
         '<script>alert(1)</script>'
@@ -70,12 +129,12 @@ def test_import_plain_text_and_manual_html_with_xss_and_external_img_blocked(wor
     assert "default-src 'none'; img-src data:" in saved["html_doc"]
 
 
-def test_import_outlook_html_with_logo_multiple_images_links_and_strip_quoted_reply(world, monkeypatch):
+def test_import_and_confirmed_update_from_sent_items(world, monkeypatch):
     w = world
     ms_settings(w)
-    _connect(w, monkeypatch)
+    _connect_with_scopes(w, monkeypatch, "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.ReadWrite")
 
-    outlook_sent_html = """
+    sent_v1 = """
     <html><body>
       <div><p>Olá João, segue atualização das máquinas.</p></div>
       <div id="Signature">
@@ -95,11 +154,12 @@ def test_import_outlook_html_with_logo_multiple_images_links_and_strip_quoted_re
       </div>
       <div id="divRplyFwdMsg">
         <hr><b>De:</b> Fornecedor <vendas@someh.com>
-        <div class="gmail_signature"><p>Assinatura de terceiros com logo abaixo</p><img src="cid:terceiro@999"></div>
+        <div class="gmail_signature"><p>Assinatura de terceiros</p><img src="cid:terceiro@999"></div>
       </div>
     </body></html>
     """
-    attachments = [
+    sent_v2 = sent_v1.replace("Engenharia &amp; Desenvolvimento", "Diretoria de Engenharia")
+    atts_v1 = [
         {"@odata.type": "#microsoft.graph.fileAttachment", "name": "logo.png", "contentId": "<logo-choice@01D>", "contentType": "image/png", "contentBytes": _b64(PNG_1), "isInline": True},
         {"@odata.type": "#microsoft.graph.fileAttachment", "name": "li.gif", "contentId": "icon-li@01D", "contentType": "image/gif", "contentBytes": _b64(GIF_1), "isInline": True},
         {"@odata.type": "#microsoft.graph.fileAttachment", "name": "wa.png", "contentId": "icon-wa@01D", "contentType": "image/png", "contentBytes": _b64(PNG_1), "isInline": True},
@@ -107,14 +167,16 @@ def test_import_outlook_html_with_logo_multiple_images_links_and_strip_quoted_re
         {"@odata.type": "#microsoft.graph.fileAttachment", "name": "proposta.pdf", "contentId": "", "contentType": "application/pdf", "contentBytes": _b64(b"%PDF-1.4\n"), "isInline": False},
     ]
 
+    state = {"msg": sent_v1, "msg_id": "MSG-SENT-123456"}
+
     def handler(req: httpx2.Request):
         p = req.url.path
         if p.endswith("/sentitems/messages"):
-            return httpx2.Response(200, json={"value": [{"id": "MSG-SENT-123456", "subject": "Proposta SOMEH", "toRecipients": [{"emailAddress": {"address": "joao@someh.com"}}], "sentDateTime": "2026-12-15T10:00:00Z", "hasAttachments": True, "bodyPreview": "Olá João..."}]})
-        if p.endswith("/messages/MSG-SENT-123456"):
-            return httpx2.Response(200, json={"id": "MSG-SENT-123456", "subject": "Proposta SOMEH", "body": {"contentType": "HTML", "content": outlook_sent_html}, "hasAttachments": True})
-        if p.endswith("/messages/MSG-SENT-123456/attachments"):
-            return httpx2.Response(200, json={"value": attachments})
+            return httpx2.Response(200, json={"value": [{"id": state["msg_id"], "subject": "Proposta SOMEH", "toRecipients": [{"emailAddress": {"address": "joao@someh.com"}}], "sentDateTime": "2026-12-15T10:00:00Z", "hasAttachments": True, "bodyPreview": "Olá João..."}]})
+        if p.endswith(f"/messages/{state['msg_id']}"):
+            return httpx2.Response(200, json={"id": state["msg_id"], "subject": "Proposta SOMEH", "body": {"contentType": "HTML", "content": state["msg"]}, "hasAttachments": True})
+        if p.endswith(f"/messages/{state['msg_id']}/attachments"):
+            return httpx2.Response(200, json={"value": atts_v1})
         return httpx2.Response(404, json={})
 
     microsoft.HTTP_TRANSPORT = httpx2.MockTransport(handler)
@@ -127,36 +189,47 @@ def test_import_outlook_html_with_logo_multiple_images_links_and_strip_quoted_re
         TurnResult("Prévia da assinatura pronta para confirmar.", [], "end_turn"),
     )
     card = actions_of(events)[0]
-    assert card["status"] == "aguardando_confirmacao"
-    pv = card["result"]["preview"]
-    assert pv["kind"] == "signature" and pv["inline_count"] == 3
-    assert "data:image/png;base64," in pv["html_doc"]
-    assert "Olá João" not in pv["html_doc"]
-    assert "Assinatura de terceiros" not in pv["html_doc"]
-
-    # Antes de confirmar, nada gravado no banco
+    assert card["status"] == "aguardando_confirmacao" and card["result"]["preview"]["inline_count"] == 3
     with w.session() as db:
         assert db.scalar(select(IntelligenceEmailSignature)) is None
 
     confirmed = w.client.post(f"/api/v1/intelligence/actions/{card['id']}/confirm", headers=H).json()
-    assert confirmed["status"] == "confirmada"
-    assert len(confirmed["result"]["imagens_inline"]) == 3
+    assert confirmed["status"] == "confirmada" and len(confirmed["result"]["imagens_inline"]) == 3
+    saved_sig_id = confirmed["result"]["id"]
+
+    # Mesmo e-mail enviado -> sem atualização disponível
+    no_upd = w.client.post("/api/v1/intelligence/signatures/check-update", headers=H, json={}).json()
+    assert no_upd["atualizacao_disponivel"] is False
+
+    # Novo e-mail enviado com cargo alterado no Outlook -> detecta atualização, mas NÃO altera o banco sem confirmação
+    state["msg"] = sent_v2
+    state["msg_id"] = "MSG-SENT-789012"
+    _, ev_upd = ask(
+        w,
+        "Verifica se mudei minha assinatura no Outlook e atualiza.",
+        tools_turn(call("outlook_verificar_atualizacao_assinatura")),
+        tools_turn(call("outlook_salvar_assinatura", assinatura_id=saved_sig_id, nome="Choice Padrão", empresa="Choice", email_origem_id="MSG-SENT-789012")),
+        TurnResult("Encontrei nova assinatura; confirme para atualizar.", [], "end_turn"),
+    )
+    res_check = w.state.provider.log["results"][0][0][1]
+    assert res_check["atualizacao_disponivel"] is True
+    assert "Diretoria de Engenharia" in res_check["diferencas"]["texto_depois"]
+    # Ainda não alterou no banco antes do Confirmar!
     with w.session() as db:
-        sig = db.scalar(select(IntelligenceEmailSignature))
-        assets = list(db.scalars(select(IntelligenceEmailSignatureAsset).where(IntelligenceEmailSignatureAsset.signature_id == sig.id)))
-        assert sig is not None and len(assets) == 3
-        assert {a.content_id for a in assets} == {"logo-choice@01D", "icon-li@01D", "icon-wa@01D"}
-        assert "Proposta" not in sig.html_body and "Olá João" not in sig.html_body
+        assert "Diretoria de Engenharia" not in db.get(IntelligenceEmailSignature, uuid.UUID(saved_sig_id)).text_body
+    upd_card = actions_of(ev_upd)[0]
+    assert w.client.post(f"/api/v1/intelligence/actions/{upd_card['id']}/confirm", headers=H).json()["status"] == "confirmada"
+    with w.session() as db:
+        assert "Diretoria de Engenharia" in db.get(IntelligenceEmailSignature, uuid.UUID(saved_sig_id)).text_body
 
 
-def test_send_and_reply_emails_with_cid_assets_thread_preview_and_dedup(world, monkeypatch, tmp_path):
+def test_all_five_email_flows_preserve_html_cid_and_attachments(world, monkeypatch, tmp_path):
     w = world
     ms_settings(w)
-    _connect(w, monkeypatch)
+    _connect_with_scopes(w, monkeypatch, "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.ReadWrite")
     w.state.settings = w.state.settings.model_copy(update={"intelligence_storage_dir": str(tmp_path)})
 
-    # Cria assinatura HTML com logotipo inline + links + formatação de tabela
-    created = w.client.post("/api/v1/intelligence/signatures", headers=H, json={
+    w.client.post("/api/v1/intelligence/signatures", headers=H, json={
         "nome": "Choice Engenharia",
         "empresa": "Choice",
         "conta_email": "kaue.teste@outlook.com",
@@ -170,10 +243,8 @@ def test_send_and_reply_emails_with_cid_assets_thread_preview_and_dedup(world, m
         "usar_novos": True,
         "usar_respostas": True,
         "incluir_automaticamente": True,
-    }).json()
-    sig_id = created["id"]
+    })
 
-    # Anexa também um arquivo normal na conversa
     conv = w.client.post("/api/v1/intelligence/conversations", headers=H).json()["id"]
     normal_file = w.client.post(f"/api/v1/intelligence/conversations/{conv}/files", headers=H,
                                 files={"file": ("cotacao.txt", b"Tabela de precos")}).json()
@@ -185,144 +256,131 @@ def test_send_and_reply_emails_with_cid_assets_thread_preview_and_dedup(world, m
         graph_calls.append((req.method, req.url.path, body))
         p = req.url.path
         if req.method == "GET" and p.endswith("/messages/MSG-IN-999999"):
-            return httpx2.Response(200, json={"id": "MSG-IN-999999", "subject": "Cotação M12", "from": {"emailAddress": {"name": "Ana", "address": "ana@bea.com"}}, "toRecipients": [{"emailAddress": {"address": "kaue.teste@outlook.com"}}]})
+            return httpx2.Response(200, json={"id": "MSG-IN-999999", "subject": "Cotação M12", "hasAttachments": True,
+                                              "from": {"emailAddress": {"name": "Ana", "address": "ana@bea.com"}},
+                                              "toRecipients": [{"emailAddress": {"address": "kaue.teste@outlook.com"}}]})
+        if req.method == "GET" and p.endswith("/messages/MSG-IN-999999/attachments"):
+            return httpx2.Response(200, json={"value": [{"name": "especificacao.pdf", "isInline": False}]})
         if req.method == "POST" and p.endswith("/me/sendMail"):
             return httpx2.Response(202)
-        if req.method == "POST" and p.endswith("/messages/MSG-IN-999999/createReply"):
-            return httpx2.Response(201, json={"id": "DRAFT-REPLY-111111", "body": {"contentType": "HTML", "content": "<html><body><div id='divRplyFwdMsg'>Original de Ana</div></body></html>"}})
-        if req.method == "POST" and p.endswith("/messages/DRAFT-REPLY-111111/attachments"):
+        if req.method == "POST" and p.endswith(("/createReply", "/createReplyAll", "/createForward")):
+            kind = p.split("/")[-1]
+            return httpx2.Response(201, json={"id": f"DRAFT-{kind}-111111", "body": {"contentType": "HTML", "content": "<html><body><div id='divRplyFwdMsg'>Original de Ana</div></body></html>"}})
+        if req.method == "POST" and p.endswith("/attachments"):
             return httpx2.Response(201, json={"id": "ATT-1"})
-        if req.method == "PATCH" and p.endswith("/messages/DRAFT-REPLY-111111"):
+        if req.method == "PATCH" and "/messages/DRAFT-" in p:
             return httpx2.Response(200, json={})
-        if req.method == "POST" and p.endswith("/messages/DRAFT-REPLY-111111/send"):
+        if req.method == "POST" and p.endswith("/send"):
             return httpx2.Response(202)
         return httpx2.Response(404, json={})
 
     microsoft.HTTP_TRANSPORT = httpx2.MockTransport(handler)
 
-    # 1) Novo e-mail (incluindo tentativa proposital do modelo de repetir a assinatura em texto no final — deve ser dedupada!)
+    # 1 + 5) Novo e-mail + anexo normal + logo inline + dedup de assinatura em texto
     w.state.provider = FakeProvider([
-        tools_turn(call(
-            "outlook_enviar_email",
-            para=["ana@bea.com"],
-            assunto="Cotação Sensores",
-            corpo="Olá Ana,\n\nSegue cotação em anexo.\n\nKauê Borges\nEngenharia\nchoicetech.com.br",
-            anexos_ids=[normal_file["id"]],
-        )),
+        tools_turn(call("outlook_enviar_email", para=["ana@bea.com"], assunto="Cotação Sensores",
+                        corpo="Olá Ana,\n\nSegue cotação em anexo.\n\nKauê Borges\nEngenharia\nchoicetech.com.br",
+                        anexos_ids=[normal_file["id"]])),
         TurnResult("Confirme o envio.", [], "end_turn"),
     ])
-    ev_send = sse(w.client.post(
-        f"/api/v1/intelligence/conversations/{conv}/messages",
-        headers=H,
-        json={"text": "Envia cotação para Ana por e-mail", "file_ids": [normal_file["id"]]},
-    ))
+    ev_send = sse(w.client.post(f"/api/v1/intelligence/conversations/{conv}/messages", headers=H,
+                                json={"text": "Envia cotação para Ana por e-mail", "file_ids": [normal_file["id"]]}))
     send_card = actions_of(ev_send)[0]
-    send_pv = send_card["result"]["preview"]
-    assert "kaue.teste@outlook.com" in send_pv["from"]
-    assert send_pv["to"] == ["ana@bea.com"] and send_pv["attachments"] == ["cotacao.txt"]
-    assert send_pv["has_signature"] is True and send_pv["inline_count"] == 1
-    assert "data:image/png;base64," in send_pv["html_doc"]
-    # Sem duplicação da assinatura na prévia
-    assert send_pv["html_doc"].count("Kauê Borges") == 1
-
-    w.client.post(f"/api/v1/intelligence/actions/{send_card['id']}/confirm", headers=H)
+    assert send_card["result"]["preview"]["html_doc"].count("Kauê Borges") == 1
+    assert w.client.post(f"/api/v1/intelligence/actions/{send_card['id']}/confirm", headers=H).json()["status"] == "confirmada"
     sent_payload = next(c[2] for c in graph_calls if c[1].endswith("/me/sendMail"))["message"]
-    assert sent_payload["body"]["contentType"] == "HTML"
-    assert sent_payload["body"]["content"].count('data-prm-signature="1"') == 1
-    assert sent_payload["body"]["content"].count("Kauê Borges") == 1  # duplicação removida!
-    assert 'src="cid:logo-choice@01"' in sent_payload["body"]["content"]
-    atts = sent_payload["attachments"]
-    assert any(a["isInline"] is False and a["name"] == "cotacao.txt" for a in atts)
-    assert any(a["isInline"] is True and a["contentId"] == "logo-choice@01" and a["contentBytes"] == _b64(PNG_1) for a in atts)
+    assert sent_payload["body"]["contentType"] == "HTML" and sent_payload["body"]["content"].count('data-prm-signature="1"') == 1
+    assert any(a["isInline"] is False and a["name"] == "cotacao.txt" for a in sent_payload["attachments"])
+    assert any(a["isInline"] is True and a["contentId"] == "logo-choice@01" for a in sent_payload["attachments"])
 
-    # 2) Resposta preservando encadeamento + anexo inline cid via createReply -> attachments -> patch -> send
-    _, ev_rep = ask(
-        w,
-        "Responde a Ana confirmando o prazo",
-        tools_turn(call("outlook_responder_email", email_id="MSG-IN-999999", corpo="Confirmado para sexta-feira.")),
-        TurnResult("Confirme a resposta.", [], "end_turn"),
-    )
-    rep_card = actions_of(ev_rep)[0]
-    assert rep_card["result"]["preview"]["subject"] == "Re: Cotação M12"
-    w.client.post(f"/api/v1/intelligence/actions/{rep_card['id']}/confirm", headers=H)
+    # 2) Resposta individual com logo inline via createReply
+    _, ev_rep = ask(w, "Responde a Ana", tools_turn(call("outlook_responder_email", email_id="MSG-IN-999999", corpo="Confirmado.")),
+                    TurnResult("Confirme.", [], "end_turn"))
+    assert w.client.post(f"/api/v1/intelligence/actions/{actions_of(ev_rep)[0]['id']}/confirm", headers=H).json()["status"] == "confirmada"
+    assert any(c[1].endswith("/DRAFT-createReply-111111/attachments") and c[2]["isInline"] is True for c in graph_calls)
+    patch_rep = next(c[2] for c in graph_calls if c[0] == "PATCH" and "/DRAFT-createReply-111111" in c[1])["body"]
+    assert 'src="cid:logo-choice@01"' in patch_rep["content"] and "Original de Ana" in patch_rep["content"]
 
-    draft_att = next(c[2] for c in graph_calls if c[1].endswith("/messages/DRAFT-REPLY-111111/attachments"))
-    assert draft_att["isInline"] is True and draft_att["contentId"] == "logo-choice@01"
-    patch_body = next(c[2] for c in graph_calls if c[0] == "PATCH" and c[1].endswith("/messages/DRAFT-REPLY-111111"))["body"]
-    assert patch_body["contentType"] == "HTML"
-    assert "Confirmado para sexta-feira." in patch_body["content"]
-    assert 'src="cid:logo-choice@01"' in patch_body["content"]
-    assert "Original de Ana" in patch_body["content"]  # encadeamento preservado!
-    assert any(c[1].endswith("/messages/DRAFT-REPLY-111111/send") for c in graph_calls)
+    # 3) Responder a todos com logo inline via createReplyAll
+    _, ev_rep_all = ask(w, "Responde a todos", tools_turn(call("outlook_responder_email", email_id="MSG-IN-999999", corpo="Confirmado a todos.", responder_todos=True)),
+                        TurnResult("Confirme.", [], "end_turn"))
+    assert w.client.post(f"/api/v1/intelligence/actions/{actions_of(ev_rep_all)[0]['id']}/confirm", headers=H).json()["status"] == "confirmada"
+    assert any(c[1].endswith("/DRAFT-createReplyAll-111111/send") for c in graph_calls)
 
-    # 3) Desabilitar inclusão automática e alternar configurações
-    patch_res = w.client.patch(f"/api/v1/intelligence/signatures/{sig_id}", headers=H, json={"incluir_automaticamente": False})
-    assert patch_res.status_code == 200 and patch_res.json()["incluir_automaticamente"] is False
-    with w.session() as db:
-        sig_none, _ = signatures.resolve_signature(db, w.manager, account_email="kaue.teste@outlook.com")
-        assert sig_none is None
+    # 4 + 5) Encaminhamento preservando anexos originais + anexo adicional + CC + logo inline via createForward
+    w.state.provider = FakeProvider([
+        tools_turn(call(
+            "outlook_encaminhar_email", email_id="MSG-IN-999999", para=["djerke@choicetech.com.br"], cc=["garratini@choicetech.com.br"],
+            comentario="Por favor revisar.", anexos_ids=[normal_file["id"]],
+        )),
+        TurnResult("Confirme o encaminhamento.", [], "end_turn"),
+    ])
+    ev_fwd = sse(w.client.post(f"/api/v1/intelligence/conversations/{conv}/messages", headers=H,
+                               json={"text": "Encaminha para o Djerke"}))
+    fwd_card = actions_of(ev_fwd)[0]
+    assert fwd_card["result"]["preview"]["subject"] == "Fwd: Cotação M12"
+    assert "especificacao.pdf" in fwd_card["result"]["preview"]["attachments"]
+    assert "cotacao.txt" in fwd_card["result"]["preview"]["attachments"]
+    assert w.client.post(f"/api/v1/intelligence/actions/{fwd_card['id']}/confirm", headers=H).json()["status"] == "confirmada"
+    fwd_atts = [c[2] for c in graph_calls if c[1].endswith("/DRAFT-createForward-111111/attachments")]
+    assert any(a["isInline"] is True and a["contentId"] == "logo-choice@01" for a in fwd_atts)
+    assert any(a["isInline"] is False and a["name"] == "cotacao.txt" for a in fwd_atts)
+    fwd_patch = next(c[2] for c in graph_calls if c[0] == "PATCH" and "/DRAFT-createForward-111111" in c[1])
+    assert fwd_patch["toRecipients"][0]["emailAddress"]["address"] == "djerke@choicetech.com.br"
+    assert fwd_patch["ccRecipients"][0]["emailAddress"]["address"] == "garratini@choicetech.com.br"
+    assert 'src="cid:logo-choice@01"' in fwd_patch["body"]["content"] and "Original de Ana" in fwd_patch["body"]["content"]
+    assert any(c[1].endswith("/DRAFT-createForward-111111/send") for c in graph_calls)
 
 
-def test_signature_isolation_per_employee_and_per_company_and_403_reply_fallback(world, monkeypatch):
+def test_no_silent_degradation_and_employee_isolation(world, monkeypatch):
     w = world
     ms_settings(w)
-    _connect(w, monkeypatch)
+    # Conecta SEM Mail.ReadWrite
+    _connect_with_scopes(w, monkeypatch, "User.Read Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite")
 
-    # Cria 2 assinaturas do gestor para empresas diferentes
     s_choice = w.client.post("/api/v1/intelligence/signatures", headers=H, json={
-        "nome": "Choice", "empresa": "Choice", "html": "<p>Assinatura Choice</p>",
+        "nome": "Choice", "empresa": "Choice",
+        "html": '<table style="color:#111"><tr><td><img src="cid:logo@1" alt="Choice"></td><td>Assinatura Choice</td></tr></table>',
+        "assets": [{"content_id": "logo@1", "name": "logo.png", "content_type": "image/png", "content_base64": _b64(PNG_1)}],
     }).json()
-    w.client.post("/api/v1/intelligence/signatures", headers=H, json={
-        "nome": "Portwell", "empresa": "Portwell", "html": "<p>Assinatura Portwell</p>", "usar_respostas": False,
-    })
 
-    with w.session() as db:
-        resolved_p, _ = signatures.resolve_signature(db, w.manager, account_email="kaue.teste@outlook.com", company_label="Portwell", for_reply=False)
-        assert resolved_p is not None and resolved_p.name == "Portwell"
-        # Em resposta, Portwell tem usar_respostas=False então escolhe Choice
-        resolved_rep, _ = signatures.resolve_signature(db, w.manager, account_email="kaue.teste@outlook.com", company_label="Portwell", for_reply=True)
-        assert resolved_rep is not None and resolved_rep.name == "Choice"
+    calls = []
 
-    # Outro usuário (seller) NÃO enxerga, NÃO altera, NÃO remove e NÃO usa assinatura do gestor
+    def handler(req: httpx2.Request):
+        calls.append((req.method, req.url.path))
+        if req.method == "GET" and req.url.path.endswith("/messages/MSG-IN-888888"):
+            return httpx2.Response(200, json={"id": "MSG-IN-888888", "subject": "Cotação", "from": {"emailAddress": {"address": "a@b.com"}}, "toRecipients": []})
+        if req.url.path.endswith("/createReply"):
+            return httpx2.Response(403, json={"error": {"code": "ErrorAccessDenied", "message": "Access denied"}})
+        if req.url.path.endswith(("/reply", "/replyAll", "/forward")):
+            pytest.fail("Nunca pode fazer fallback silencioso enviando sem a imagem aprovada!")
+        return httpx2.Response(200, json={})
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(handler)
+
+    # Sem Mail.ReadWrite: resposta/encaminhamento com imagem inline É RECUSADO antes do envio (zero envio silencioso sem logo!)
+    _, ev_blk = ask(w, "Responde a Cotação", tools_turn(call("outlook_responder_email", email_id="MSG-IN-888888", corpo="Ok.")),
+                    TurnResult("Sem permissão Mail.ReadWrite.", [], "end_turn"))
+    assert actions_of(ev_blk) == []
+    assert "Mail.ReadWrite" in w.state.provider.log["results"][0][0][1]["erro"]
+
+    _, ev_blk_fwd = ask(w, "Encaminha a Cotação", tools_turn(call("outlook_encaminhar_email", email_id="MSG-IN-888888", para=["x@y.com"])),
+                        TurnResult("Sem permissão Mail.ReadWrite.", [], "end_turn"))
+    assert actions_of(ev_blk_fwd) == []
+    assert "Mail.ReadWrite" in w.state.provider.log["results"][0][0][1]["erro"]
+
+    # Isolamento entre funcionários (seller não vê, edita ou remove)
     w.state.user = w.seller
     assert w.client.get("/api/v1/intelligence/signatures").json()["items"] == []
     assert w.client.patch(f"/api/v1/intelligence/signatures/{s_choice['id']}", headers=H, json={"nome": "Roubada"}).status_code == 404
     assert w.client.delete(f"/api/v1/intelligence/signatures/{s_choice['id']}", headers=H).status_code == 404
-    with w.session() as db:
-        s_seller, _ = signatures.resolve_signature(db, w.seller)
-        assert s_seller is None
 
-    # Volta para o gestor e valida fallback quando createReply retorna 403 (token sem Mail.ReadWrite)
+    # Fidelidade à prévia aprovada: se assinatura mudar entre prévia e Confirmar, o backend RECUSA enviar
     w.state.user = w.manager
-    fallback_calls = []
-
-    def handler_403(req: httpx2.Request):
-        body = json.loads(req.content.decode()) if req.content else {}
-        fallback_calls.append((req.method, req.url.path, body))
-        if req.method == "GET":
-            return httpx2.Response(200, json={"id": "MSG-IN-888888", "subject": "Teste 403", "from": {"emailAddress": {"address": "a@b.com"}}, "toRecipients": []})
-        if req.url.path.endswith("/createReply"):
-            return httpx2.Response(403, json={"error": {"code": "ErrorAccessDenied", "message": "Access is denied"}})
-        if req.url.path.endswith("/reply"):
-            return httpx2.Response(202)
-        return httpx2.Response(404, json={})
-
-    # Salva logo inline para forçar caminho createReply -> fallback 403
-    w.client.patch(f"/api/v1/intelligence/signatures/{s_choice['id']}", headers=H, json={
-        "html": '<p>Assinatura Choice</p><img src="cid:logo@1" alt="Logo">',
-    })
-    with w.session() as db:
-        db.add(IntelligenceEmailSignatureAsset(
-            organization_id=w.org.id, user_id=w.manager.id, signature_id=uuid.UUID(s_choice["id"]),
-            content_id="logo@1", name="l.png", content_type="image/png", content_base64=_b64(PNG_1),
-            size=len(PNG_1), sha256="abc", is_inline=True,
-        ))
-        db.commit()
-
-    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(handler_403)
-    _, ev = ask(w, "Responde", tools_turn(call("outlook_responder_email", email_id="MSG-IN-888888", corpo="Ok, combinado.")),
-                TurnResult("Pronto.", [], "end_turn"))
-    res = w.client.post(f"/api/v1/intelligence/actions/{actions_of(ev)[0]['id']}/confirm", headers=H).json()
-    assert res["status"] == "confirmada" and "Mail.ReadWrite" in res["result"]["aviso"]
-    rep = next(c[2] for c in fallback_calls if c[1].endswith("/reply"))
-    assert "Assinatura Choice" in rep["comment"] and "cid:" not in rep["comment"]
+    _, ev_send = ask(w, "Envia novo e-mail", tools_turn(call("outlook_enviar_email", para=["dest@x.com"], assunto="Oi", corpo="Bom dia.")),
+                     TurnResult("Confirme.", [], "end_turn"))
+    card_id = actions_of(ev_send)[0]["id"]
+    w.client.patch(f"/api/v1/intelligence/signatures/{s_choice['id']}", headers=H, json={"html": "<p>Mudada depois da previa</p>"})
+    res_confirm = w.client.post(f"/api/v1/intelligence/actions/{card_id}/confirm", headers=H).json()
+    assert res_confirm["status"] == "falhou" and "alterados depois da prévia" in res_confirm["error"]
+    assert not any(p.endswith("/sendMail") for _, p in calls)

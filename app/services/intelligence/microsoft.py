@@ -4,7 +4,7 @@ ferramentas do Microsoft Graph (Outlook, calendário, contatos) com permissões 
 - Cada funcionário conecta a própria conta; o PRM nunca vê a senha. Nada de permissão de aplicativo (acesso global).
 - Tokens: AES-256-GCM com a chave PRM_INTELLIGENCE_TOKEN_KEY; o id do usuário é o dado associado, então o token de
   uma pessoa não decifra se for copiado para a linha de outra.
-- Escopos pedidos: PRM_INTELLIGENCE_MS_SCOPES (padrão: User.Read, offline_access, Mail.Read, Mail.Send,
+- Escopos pedidos: PRM_INTELLIGENCE_MS_SCOPES (padrão: User.Read, offline_access, Mail.Read, Mail.ReadWrite, Mail.Send,
   Calendars.ReadWrite, Contacts.ReadWrite). As ferramentas só aparecem para a IA se o escopo correspondente foi concedido.
 - Enviar e-mail, responder, criar/alterar compromissos com convidados e cadastrar contatos são ações "externas": sempre
   pedem confirmação no chat, qualquer que seja a política de autonomia.
@@ -57,6 +57,23 @@ def scopes(settings) -> list[str]:
     return list(dict.fromkeys(["openid", "profile", "offline_access", "User.Read", *wanted]))
 
 
+def has_scope(account, scope_name: str) -> bool:
+    if account is None:
+        return False
+    granted = {s.lower() for s in (account.scopes or "").split() if s.strip()}
+    target = scope_name.strip().lower()
+    if not granted:
+        return target != "mail.readwrite"
+    return target in granted or any(g.endswith("/" + target) for g in granted)
+
+
+def missing_scopes(settings, account) -> list[str]:
+    if account is None or not (account.scopes or "").strip():
+        return []
+    wanted = [s for s in settings.intelligence_ms_scopes.split() if s.lower() not in ("openid", "profile", "offline_access")]
+    return [s for s in wanted if not has_scope(account, s)]
+
+
 def _key(settings):
     raw = settings.intelligence_token_key.get_secret_value().strip()
     if not raw:
@@ -102,7 +119,7 @@ def _http():
 
 # ------------------------------------------------------------------------------------------------ OAuth (PKCE)
 
-def start(settings, user) -> tuple[str, str]:
+def start(settings, user, *, force_consent: bool = False) -> tuple[str, str]:
     """URL de autorização e o cookie cifrado com state + code_verifier (vale 10 minutos, só para este usuário)."""
     if not configured(settings):
         raise MicrosoftError("Integração Microsoft não configurada pelo administrador.")
@@ -113,7 +130,7 @@ def start(settings, user) -> tuple[str, str]:
     query = urlencode({"client_id": settings.intelligence_ms_client_id.strip(), "response_type": "code",
                        "redirect_uri": settings.intelligence_ms_redirect_uri.strip(), "response_mode": "query",
                        "scope": " ".join(scopes(settings)), "state": state, "code_challenge": challenge,
-                       "code_challenge_method": "S256", "prompt": "select_account"})
+                       "code_challenge_method": "S256", "prompt": "consent" if force_consent else "select_account"})
     return f"{LOGIN}/{settings.intelligence_ms_tenant.strip() or 'common'}/oauth2/v2.0/authorize?{query}", cookie
 
 
@@ -195,9 +212,13 @@ def disconnect(db, user):
 
 def status(db, settings, user):
     account = account_for(db, user)
+    missing = missing_scopes(settings, account)
     return {"configured": configured(settings), "connected": account is not None,
             "email": account.account_email if account else None, "kind": account.account_kind if account else None,
-            "scopes": (account.scopes.split() if account and account.scopes else []), "error": account.last_error if account else ""}
+            "scopes": (account.scopes.split() if account and account.scopes else []),
+            "missing_scopes": missing,
+            "needs_reauth": bool(account is not None and (missing or account.last_error)),
+            "error": account.last_error if account else ""}
 
 
 def access_token(db, settings, user, *, force_refresh: bool = False):
@@ -214,8 +235,9 @@ def access_token(db, settings, user, *, force_refresh: bool = False):
             db.commit()
             raise MicrosoftError("A conexão Microsoft expirou. Conecte a conta de novo.")
         try:
+            refresh_scope = (account.scopes or "").strip() or " ".join(scopes(settings))
             fresh = _token_request(settings, {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
-                                              "scope": " ".join(scopes(settings))})
+                                              "scope": refresh_scope})
         except MicrosoftError as exc:
             account.last_error = str(exc)[:500]
             db.commit()
@@ -462,17 +484,93 @@ def _strip_cid_imgs(html_text: str) -> str:
     return re.sub(r"""<img\b[^>]*src\s*=\s*["']?cid:[^>]*>""", "", html_text or "", flags=re.I)
 
 
+def _content_fingerprint(final_html: str, all_atts: list[dict]) -> str:
+    att_rows = sorted(
+        (
+            str(a.get("name") or ""),
+            str(a.get("contentType") or ""),
+            bool(a.get("isInline")),
+            str(a.get("contentId") or ""),
+            hashlib.sha256(str(a.get("contentBytes") or "").encode("ascii")).hexdigest(),
+        )
+        for a in all_atts
+    )
+    raw = json.dumps({"html": final_html, "atts": att_rows}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _verify_approved_preview(ctx, fingerprint: str) -> None:
+    if not getattr(ctx, "action_id", None):
+        return
+    from app.models.intelligence import IntelligenceAction
+    action = ctx.db.get(IntelligenceAction, ctx.action_id)
+    expected = ((action.result or {}).get("preview") or {}).get("content_fingerprint") if action else None
+    if expected and expected != fingerprint:
+        raise ToolError(
+            "A assinatura ou os anexos foram alterados depois da prévia aprovada. "
+            "Gere uma nova prévia antes de enviar; nenhum e-mail foi enviado."
+        )
+
+
+def _require_mail_readwrite_for_draft(ctx, *, op_label: str) -> None:
+    acct = account_for(ctx.db, ctx.user)
+    if not has_scope(acct, "Mail.ReadWrite"):
+        raise ToolError(
+            f"Para {op_label} preservando os logotipos inline da assinatura e/ou anexos mostrados na prévia, "
+            "renove a autorização Microsoft concedendo a permissão Mail.ReadWrite (botão 'Atualizar permissões' "
+            "no topo do PRM Intelligence). Nenhum e-mail foi enviado."
+        )
+
+
+def _send_draft_with_attachments(
+    ctx,
+    *,
+    draft_path: str,
+    final_html: str,
+    all_atts: list[dict],
+    extra_patch: dict | None = None,
+    op_label: str,
+) -> None:
+    draft = graph(ctx, "POST", draft_path, body={})
+    draft_gid = _gid(draft.get("id") or "")
+    try:
+        for att in all_atts:
+            graph(ctx, "POST", f"/me/messages/{draft_gid}/attachments", body=att)
+        existing_body = ((draft.get("body") or {}).get("content")) or ""
+        merged_html = _inject_before_quoted(existing_body, final_html)
+        patch_payload = {"body": {"contentType": "HTML", "content": merged_html}, **(extra_patch or {})}
+        graph(ctx, "PATCH", f"/me/messages/{draft_gid}", body=patch_payload)
+        graph(ctx, "POST", f"/me/messages/{draft_gid}/send", body={})
+    except ToolError as exc:
+        try:
+            graph(ctx, "DELETE", f"/me/messages/{draft_gid}")
+        except Exception:
+            pass
+        if "negou o acesso" in str(exc):
+            raise ToolError(
+                f"Não foi possível {op_label} preservando as imagens e/ou anexos aprovados porque a Microsoft "
+                "negou acesso ao rascunho (Mail.ReadWrite). Clique em 'Atualizar permissões' no topo do PRM Intelligence "
+                "para renovar a conta Microsoft. Nenhum e-mail foi enviado."
+            ) from exc
+        raise ToolError(
+            f"Não foi possível {op_label} com as imagens inline/anexos da prévia ({exc}). Nenhum e-mail foi enviado."
+        ) from exc
+
+
 def _send_preview(ctx, args):
     from app.services.intelligence import signatures as sig_svc
     _valid_emails([*args.para, *args.cc])
     acct, sig, assets = _resolve_mail_sig(ctx, for_reply=False, args=args)
     file_rows = _normal_file_rows(ctx, args.anexos_ids)
+    normal_atts = _normal_graph_attachments(ctx, file_rows)
+    final_html, inline_atts, has_sig, _ = sig_svc.compose_email_html(args.corpo, sig, assets)
     body_clean = sig_svc._strip_trailing_text_signature(args.corpo, sig.text_body)[0] if sig else args.corpo
     body_html = sig_svc.text_to_safe_html(body_clean)
     sig_html = (sig.html_body or sig_svc.text_to_safe_html(sig.text_body)) if sig else ""
     sender_email = (acct.account_email if acct else "") or ctx.user.email or ""
     sender = f"{(acct.account_name if acct else '') or ctx.user.name} <{sender_email}>".strip()
     att_names = [r.name for r in file_rows]
+    fp = _content_fingerprint(final_html, [*normal_atts, *inline_atts])
     summary = (
         f"Enviar e-mail para {', '.join(args.para)}"
         + (f" (cc {', '.join(args.cc)})" if args.cc else "")
@@ -494,6 +592,7 @@ def _send_preview(ctx, args):
             "has_signature": bool(sig),
             "signature_name": sig.name if sig else "",
             "inline_count": len(assets),
+            "content_fingerprint": fp,
             "html_doc": sig_svc.build_preview_doc(body_html, sig_html, [sig_svc.asset_to_dict(a) for a in assets]),
         },
     }
@@ -507,6 +606,7 @@ def send_mail(ctx, args):
     normal_atts = _normal_graph_attachments(ctx, file_rows)
     final_html, inline_atts, has_sig, _ = sig_svc.compose_email_html(args.corpo, sig, assets)
     all_atts = [*normal_atts, *inline_atts]
+    _verify_approved_preview(ctx, _content_fingerprint(final_html, all_atts))
     message_payload = {
         "subject": args.assunto,
         "body": {"contentType": "HTML", "content": final_html},
@@ -540,6 +640,10 @@ def _reply_preview(ctx, args):
     m = graph(ctx, "GET", f"/me/messages/{_gid(args.email_id)}", params={"$select": "subject,from,toRecipients"})
     acct, sig, assets = _resolve_mail_sig(ctx, for_reply=True, args=args)
     file_rows = _normal_file_rows(ctx, args.anexos_ids)
+    if assets or file_rows:
+        _require_mail_readwrite_for_draft(ctx, op_label="responder a todos" if args.responder_todos else "responder o e-mail")
+    normal_atts = _normal_graph_attachments(ctx, file_rows)
+    final_html, inline_atts, has_sig, _ = sig_svc.compose_email_html(args.corpo, sig, assets)
     body_clean = sig_svc._strip_trailing_text_signature(args.corpo, sig.text_body)[0] if sig else args.corpo
     body_html = sig_svc.text_to_safe_html(body_clean)
     sig_html = (sig.html_body or sig_svc.text_to_safe_html(sig.text_body)) if sig else ""
@@ -549,6 +653,7 @@ def _reply_preview(ctx, args):
     to_list = [x for x in dict.fromkeys(to_list) if x]
     subj = f"Re: {m.get('subject') or ''}".strip()
     att_names = [r.name for r in file_rows]
+    fp = _content_fingerprint(final_html, [*normal_atts, *inline_atts])
     summary = (
         f"Responder{' a todos' if args.responder_todos else ''} “{m.get('subject')}” de {_addr(m.get('from'))}"
         + (f" · assinatura: {sig.name}" if sig else " · sem assinatura")
@@ -568,6 +673,7 @@ def _reply_preview(ctx, args):
             "has_signature": bool(sig),
             "signature_name": sig.name if sig else "",
             "inline_count": len(assets),
+            "content_fingerprint": fp,
             "html_doc": sig_svc.build_preview_doc(body_html, sig_html, [sig_svc.asset_to_dict(a) for a in assets]),
         },
     }
@@ -581,45 +687,136 @@ def reply_mail(ctx, args):
     normal_atts = _normal_graph_attachments(ctx, file_rows)
     final_html, inline_atts, has_sig, _ = sig_svc.compose_email_html(args.corpo, sig, assets)
     all_atts = [*normal_atts, *inline_atts]
-    warning = ""
+    _verify_approved_preview(ctx, _content_fingerprint(final_html, all_atts))
     if all_atts:
-        action = "createReplyAll" if args.responder_todos else "createReply"
-        try:
-            draft = graph(ctx, "POST", f"/me/messages/{gid}/{action}", body={})
-            draft_gid = _gid(draft.get("id") or "")
-            for att in all_atts:
-                graph(ctx, "POST", f"/me/messages/{draft_gid}/attachments", body=att)
-            existing_body = ((draft.get("body") or {}).get("content")) or ""
-            merged_html = _inject_before_quoted(existing_body, final_html)
-            graph(ctx, "PATCH", f"/me/messages/{draft_gid}", body={"body": {"contentType": "HTML", "content": merged_html}})
-            graph(ctx, "POST", f"/me/messages/{draft_gid}/send", body={})
-            return {
-                "respondido": True,
-                "responder_todos": args.responder_todos,
-                "formato": "HTML",
-                "assinatura_incluida": has_sig,
-                "imagens_inline": len(inline_atts),
-                "anexos": [r.name for r in file_rows],
-            }
-        except ToolError as exc:
-            if "negou o acesso" not in str(exc):
-                raise
-            warning = (
-                "Resposta enviada em HTML mantendo o histórico, porém o Microsoft Graph negou a criação de rascunho para anexar "
-                "imagens inline (para logotipos inline também em respostas, o aplicativo precisa de permissão Mail.ReadWrite)."
-            )
-    comment_html = _strip_cid_imgs(final_html) if inline_atts else final_html
-    graph(ctx, "POST", f"/me/messages/{gid}/{'replyAll' if args.responder_todos else 'reply'}", body={"comment": comment_html})
-    out = {
+        op_label = "responder a todos" if args.responder_todos else "responder o e-mail"
+        _require_mail_readwrite_for_draft(ctx, op_label=op_label)
+        _send_draft_with_attachments(
+            ctx,
+            draft_path=f"/me/messages/{gid}/{'createReplyAll' if args.responder_todos else 'createReply'}",
+            final_html=final_html,
+            all_atts=all_atts,
+            op_label=op_label,
+        )
+        return {
+            "respondido": True,
+            "responder_todos": args.responder_todos,
+            "formato": "HTML",
+            "assinatura_incluida": has_sig,
+            "imagens_inline": len(inline_atts),
+            "anexos": [r.name for r in file_rows],
+        }
+    graph(ctx, "POST", f"/me/messages/{gid}/{'replyAll' if args.responder_todos else 'reply'}", body={"comment": final_html})
+    return {
         "respondido": True,
         "responder_todos": args.responder_todos,
         "formato": "HTML",
         "assinatura_incluida": has_sig,
         "imagens_inline": 0,
+        "anexos": [],
     }
-    if warning:
-        out["aviso"] = warning
-    return out
+
+
+class ForwardArgs(MailRef):
+    para: list[str] = Field(min_length=1, max_length=20)
+    cc: list[str] = Field(default_factory=list, max_length=20)
+    comentario: str = Field(default="", max_length=20000, description="Mensagem opcional antes do encaminhamento (sem repetir assinatura).")
+    assinatura_id: uuid.UUID | None = None
+    incluir_assinatura: bool = True
+    empresa: str = Field(default="", max_length=120)
+    anexos_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+
+
+def _forward_preview(ctx, args):
+    from app.services.intelligence import signatures as sig_svc
+    _valid_emails([*args.para, *args.cc])
+    gid = _gid(args.email_id)
+    m = graph(ctx, "GET", f"/me/messages/{gid}", params={"$select": "subject,from,hasAttachments"})
+    acct, sig, assets = _resolve_mail_sig(ctx, for_reply=True, args=args)
+    file_rows = _normal_file_rows(ctx, args.anexos_ids)
+    if assets or file_rows or args.cc:
+        _require_mail_readwrite_for_draft(ctx, op_label="encaminhar o e-mail")
+    orig_att_names = []
+    if m.get("hasAttachments"):
+        att_res = graph(ctx, "GET", f"/me/messages/{gid}/attachments", params={"$select": "name,isInline", "$top": 20})
+        orig_att_names = [a.get("name") for a in att_res.get("value", []) if not a.get("isInline") and a.get("name")]
+    normal_atts = _normal_graph_attachments(ctx, file_rows)
+    final_html, inline_atts, _, _ = sig_svc.compose_email_html(args.comentario or "", sig, assets)
+    body_clean = sig_svc._strip_trailing_text_signature(args.comentario or "", sig.text_body)[0] if sig else (args.comentario or "")
+    body_html = sig_svc.text_to_safe_html(body_clean) if body_clean.strip() else ""
+    sig_html = (sig.html_body or sig_svc.text_to_safe_html(sig.text_body)) if sig else ""
+    sender_email = (acct.account_email if acct else "") or ctx.user.email or ""
+    sender = f"{(acct.account_name if acct else '') or ctx.user.name} <{sender_email}>".strip()
+    subj = f"Fwd: {m.get('subject') or ''}".strip()
+    all_att_names = [*orig_att_names, *(r.name for r in file_rows)]
+    fp = _content_fingerprint(final_html, [*normal_atts, *inline_atts])
+    summary = (
+        f"Encaminhar “{m.get('subject')}” para {', '.join(args.para)}"
+        + (f" (cc {', '.join(args.cc)})" if args.cc else "")
+        + (f" · assinatura: {sig.name}" if sig else " · sem assinatura")
+        + (f" · {len(all_att_names)} anexo(s)" if all_att_names else "")
+        + (f":\n\n{body_clean[:500]}" if body_clean.strip() else "")
+    )
+    return {
+        "summary": summary,
+        "preview": {
+            "kind": "email",
+            "mode": "forward",
+            "from": sender,
+            "to": list(args.para),
+            "cc": list(args.cc),
+            "subject": subj,
+            "attachments": all_att_names,
+            "has_signature": bool(sig),
+            "signature_name": sig.name if sig else "",
+            "inline_count": len(assets),
+            "content_fingerprint": fp,
+            "html_doc": sig_svc.build_preview_doc(body_html, sig_html, [sig_svc.asset_to_dict(a) for a in assets]),
+        },
+    }
+
+
+def forward_mail(ctx, args):
+    from app.services.intelligence import signatures as sig_svc
+    _valid_emails([*args.para, *args.cc])
+    gid = _gid(args.email_id)
+    acct, sig, assets = _resolve_mail_sig(ctx, for_reply=True, args=args)
+    file_rows = _normal_file_rows(ctx, args.anexos_ids)
+    normal_atts = _normal_graph_attachments(ctx, file_rows)
+    final_html, inline_atts, has_sig, _ = sig_svc.compose_email_html(args.comentario or "", sig, assets)
+    all_atts = [*normal_atts, *inline_atts]
+    _verify_approved_preview(ctx, _content_fingerprint(final_html, all_atts))
+    if all_atts or args.cc or has_scope(acct, "Mail.ReadWrite"):
+        _require_mail_readwrite_for_draft(ctx, op_label="encaminhar o e-mail")
+        extra_patch = {"toRecipients": _recipients(args.para)}
+        if args.cc:
+            extra_patch["ccRecipients"] = _recipients(args.cc)
+        _send_draft_with_attachments(
+            ctx,
+            draft_path=f"/me/messages/{gid}/createForward",
+            final_html=final_html,
+            all_atts=all_atts,
+            extra_patch=extra_patch,
+            op_label="encaminhar o e-mail",
+        )
+        return {
+            "encaminhado_para": args.para,
+            "formato": "HTML",
+            "assinatura_incluida": has_sig,
+            "imagens_inline": len(inline_atts),
+            "anexos_adicionais": [r.name for r in file_rows],
+        }
+    graph(ctx, "POST", f"/me/messages/{gid}/forward", body={
+        "toRecipients": _recipients(args.para),
+        "comment": final_html,
+    })
+    return {
+        "encaminhado_para": args.para,
+        "formato": "HTML",
+        "assinatura_incluida": has_sig,
+        "imagens_inline": 0,
+        "anexos_adicionais": [],
+    }
 
 
 # ------------------------------------------------------------------------------------------------ calendário
@@ -855,10 +1052,12 @@ def tools_for(ctx) -> list[Tool]:
                      read_thread, "Lendo a conversa"),
                 *sig_svc.graph_signature_tools()]
     if has("Mail.Send"):
-        out += [Tool("outlook_enviar_email", "Envia um e-mail pela conta do funcionário. Sempre passa por confirmação, mostrando o texto final.",
+        out += [Tool("outlook_enviar_email", "Envia um e-mail pela conta do funcionário em HTML com a assinatura configurada e anexos. Sempre passa por confirmação.",
                      SendMailArgs, "external", send_mail, "Preparando o e-mail", _send_preview),
-                Tool("outlook_responder_email", "Responde um e-mail (ou responde a todos). Sempre passa por confirmação.", ReplyArgs, "external",
-                     reply_mail, "Preparando a resposta", _reply_preview)]
+                Tool("outlook_responder_email", "Responde um e-mail (ou responde a todos) preservando o histórico, assinatura HTML/logotipos e anexos. Sempre passa por confirmação.", ReplyArgs, "external",
+                     reply_mail, "Preparando a resposta", _reply_preview),
+                Tool("outlook_encaminhar_email", "Encaminha um e-mail preservando anexos originais, assinatura HTML/logotipos e novos anexos. Sempre passa por confirmação.", ForwardArgs, "external",
+                     forward_mail, "Preparando o encaminhamento", _forward_preview)]
     if has("Calendars.ReadWrite") or has("Calendars.Read"):
         out += [Tool("calendario_listar", "Compromissos do calendário do funcionário num período.", CalendarArgs, "read", list_events,
                      "Consultando o calendário"),

@@ -933,12 +933,13 @@ def update_signature_settings(
     account_email: str | None = None,
     html_body: str | None = None,
     text_body: str | None = None,
+    assets: list[dict] | None = None,
     use_for_new: bool | None = None,
     use_for_replies: bool | None = None,
     auto_include: bool | None = None,
 ) -> dict:
     row = get_signature(db, user, signature_id)
-    if html_body is not None or text_body is not None:
+    if html_body is not None or text_body is not None or assets is not None:
         return save_signature(
             db,
             user,
@@ -946,7 +947,7 @@ def update_signature_settings(
             name=name if name is not None else row.name,
             html_body=html_body if html_body is not None else row.html_body,
             text_body=text_body if text_body is not None else row.text_body,
-            assets=[asset_to_dict(a) for a in signature_assets(db, user, row.id)],
+            assets=assets if assets is not None else [asset_to_dict(a) for a in signature_assets(db, user, row.id)],
             account_email=account_email if account_email is not None else row.account_email,
             company_label=company_label if company_label is not None else row.company_label,
             use_for_new=row.use_for_new if use_for_new is None else use_for_new,
@@ -1277,6 +1278,112 @@ def local_signature_tools() -> list[Tool]:
     ]
 
 
+class CheckSigUpdateArgs(Args):
+    assinatura_id: uuid.UUID | None = Field(default=None, description="Opcional: id da assinatura salva para comparar.")
+    limite: int = Field(default=8, ge=1, le=15)
+
+
+def signature_fingerprint(html_body: str, assets: list[dict]) -> str:
+    norm_html = re.sub(r"\s+", " ", (html_body or "").strip())
+    norm_html = re.sub(r'src="cid:[^"]+"', 'src="cid:ASSET"', norm_html, flags=re.I)
+    hashes = sorted(str(a.get("sha256") or "") for a in (assets or []) if a.get("sha256"))
+    raw = f"{norm_html}||{'|'.join(hashes)}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def check_signature_update_from_sent(ctx, *, signature_id: uuid.UUID | None = None, limite: int = 8) -> dict:
+    """Compara a assinatura salva com os e-mails mais recentes nos Itens Enviados; nunca grava sem confirmação."""
+    from app.services.intelligence import microsoft as ms
+    acct = ms.account_for(ctx.db, ctx.user)
+    if acct is None:
+        raise ToolError("Conta Microsoft não conectada.")
+    current_sig, current_assets = resolve_signature(
+        ctx.db,
+        ctx.user,
+        account_email=acct.account_email or "",
+        signature_id=signature_id,
+        auto_only=False,
+    )
+    if current_sig is None and signature_id is None:
+        # Busca qualquer assinatura recente da conta ou do usuário caso nenhuma esteja marcada como ativa
+        current_sig = ctx.db.scalar(
+            select(IntelligenceEmailSignature).where(
+                IntelligenceEmailSignature.organization_id == ctx.user.organization_id,
+                IntelligenceEmailSignature.user_id == ctx.user.id,
+            ).order_by(IntelligenceEmailSignature.updated_at.desc())
+        )
+        current_assets = signature_assets(ctx.db, ctx.user, current_sig.id) if current_sig else []
+
+    sent_data = list_sent_items(ctx, limite=limite)
+    newest_ext = None
+    newest_item = None
+    for item in sent_data.get("enviados", []):
+        ext = extract_from_sent_item(ctx, item["id"])
+        if ext.get("detectada") and ext.get("confianca") in ("alta", "media"):
+            newest_ext = ext
+            newest_item = item
+            break
+
+    if newest_ext is None:
+        return {
+            "atualizacao_disponivel": False,
+            "assinatura_atual_id": str(current_sig.id) if current_sig else None,
+            "assinatura_atual_nome": current_sig.name if current_sig else None,
+            "mensagem": "Nenhuma assinatura foi detectada nos últimos e-mails enviados do Outlook.",
+        }
+
+    if current_sig is not None:
+        cur_fp = signature_fingerprint(current_sig.html_body, [asset_to_dict(a) for a in current_assets])
+        new_fp = signature_fingerprint(newest_ext["html"], newest_ext["assets"])
+        if cur_fp == new_fp:
+            return {
+                "atualizacao_disponivel": False,
+                "assinatura_atual_id": str(current_sig.id),
+                "assinatura_atual_nome": current_sig.name,
+                "email_origem_id": newest_item["id"],
+                "assunto_origem": newest_ext["assunto_origem"],
+                "mensagem": "Sua assinatura salva já está igual à encontrada no e-mail mais recente dos Itens Enviados.",
+            }
+
+    return {
+        "atualizacao_disponivel": True,
+        "assinatura_atual_id": str(current_sig.id) if current_sig else None,
+        "assinatura_atual_nome": current_sig.name if current_sig else None,
+        "email_origem_id": newest_item["id"],
+        "assunto_origem": newest_ext["assunto_origem"],
+        "enviado_em": newest_item.get("enviado_em"),
+        "confianca": newest_ext["confianca"],
+        "conta_email": newest_ext["conta_email"],
+        "referencia": newest_ext["referencia"],
+        "diferencas": {
+            "texto_antes": current_sig.text_body if current_sig else "(nenhuma assinatura salva)",
+            "texto_depois": newest_ext["texto"],
+            "imagens_antes": len(current_assets),
+            "imagens_depois": len(newest_ext["imagens_inline"]),
+        },
+        "html": newest_ext["html"],
+        "texto": newest_ext["texto"],
+        "imagens_inline": newest_ext["imagens_inline"],
+        "assets": newest_ext["assets"],
+        "avisos": newest_ext["avisos"],
+        "html_doc": newest_ext["html_doc"],
+    }
+
+
+def _check_sig_update_tool(ctx, args: CheckSigUpdateArgs):
+    res = check_signature_update_from_sent(ctx, signature_id=args.assinatura_id, limite=args.limite)
+    out = {k: v for k, v in res.items() if k not in ("assets", "html_doc")}
+    if res.get("atualizacao_disponivel"):
+        out["html"] = (res.get("html") or "")[:30000]
+        out["instrucao"] = (
+            "Apresente as diferenças encontradas e chame outlook_salvar_assinatura("
+            + (f"assinatura_id='{res['assinatura_atual_id']}', " if res.get("assinatura_atual_id") else "")
+            + f"email_origem_id='{res['email_origem_id']}', nome='{res.get('assinatura_atual_nome') or 'Principal'}') "
+            "para exibir a prévia visual e pedir confirmação antes de atualizar."
+        )
+    return out
+
+
 def graph_signature_tools() -> list[Tool]:
     """Ferramentas que lêem Itens Enviados via Microsoft Graph (exigem Mail.Read)."""
     return [
@@ -1284,4 +1391,6 @@ def graph_signature_tools() -> list[Tool]:
              ListSentArgs, "read", _list_sent_tool, "Listando Itens Enviados"),
         Tool("outlook_extrair_assinatura", "Extrai e sanitiza apenas a assinatura HTML (e logotipos inline cid) de uma mensagem dos Itens Enviados, removendo o histórico.",
              ExtractSigArgs, "read", _extract_sig_tool, "Extraindo assinatura do Outlook"),
+        Tool("outlook_verificar_atualizacao_assinatura", "Verifica nos Itens Enviados recentes se existe uma assinatura mais nova que a salva e mostra a diferença sem gravar automaticamente.",
+             CheckSigUpdateArgs, "read", _check_sig_update_tool, "Verificando atualizações da assinatura"),
     ]

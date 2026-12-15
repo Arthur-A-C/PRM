@@ -174,9 +174,9 @@ def microsoft_status(auth: CurrentAuth, db: DbSession, settings: AppSettings):
 
 
 @router.get("/microsoft/connect")
-def microsoft_connect(auth: CurrentAuth, settings: AppSettings):
+def microsoft_connect(auth: CurrentAuth, settings: AppSettings, reauth: bool = False):
     try:
-        url, cookie = microsoft.start(settings, auth.user)
+        url, cookie = microsoft.start(settings, auth.user, force_consent=reauth)
     except microsoft.MicrosoftError as exc:
         raise HTTPException(409, str(exc)) from exc
     response = RedirectResponse(url, status_code=303)
@@ -305,6 +305,7 @@ class SignaturePatchInput(BaseModel):
     conta_email: str | None = Field(default=None, max_length=320)
     html: str | None = Field(default=None, max_length=120000)
     texto: str | None = Field(default=None, max_length=20000)
+    assets: list[SignatureAssetInput] | None = Field(default=None, max_length=10)
     usar_novos: bool | None = None
     usar_respostas: bool | None = None
     incluir_automaticamente: bool | None = None
@@ -313,6 +314,12 @@ class SignaturePatchInput(BaseModel):
 class SignatureExtractInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email_id: str = Field(min_length=10, max_length=400)
+
+
+class SignatureCheckUpdateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assinatura_id: uuid.UUID | None = None
+    limite: int = Field(default=8, ge=1, le=15)
 
 
 @router.get("/signatures")
@@ -334,6 +341,15 @@ def signatures_extract(body: SignatureExtractInput, auth: CurrentAuth, db: DbSes
     ctx = ToolContext(db, auth, settings)
     try:
         return signature_store.extract_from_sent_item(ctx, body.email_id)
+    except ToolError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/signatures/check-update", dependencies=WRITE)
+def signatures_check_update(body: SignatureCheckUpdateInput, auth: CurrentAuth, db: DbSession, settings: AppSettings):
+    ctx = ToolContext(db, auth, settings)
+    try:
+        return signature_store.check_signature_update_from_sent(ctx, signature_id=body.assinatura_id, limite=body.limite)
     except ToolError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -372,6 +388,7 @@ def signatures_update(identifier: uuid.UUID, body: SignaturePatchInput, auth: Cu
             account_email=body.conta_email,
             html_body=body.html,
             text_body=body.texto,
+            assets=[a.model_dump() for a in body.assets] if body.assets is not None else None,
             use_for_new=body.usar_novos,
             use_for_replies=body.usar_respostas,
             auto_include=body.incluir_automaticamente,

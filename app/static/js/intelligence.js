@@ -86,7 +86,8 @@
   // ---------------------------------------------------------------- cartões de ação
   const TOOL_LABELS = {alterar_score_fornecedor: "Alterar score", registrar_interacao: "Registrar interação", criar_tarefa: "Criar tarefa",
     atualizar_tarefa: "Atualizar tarefa", concluir_tarefa: "Concluir tarefa", outlook_enviar_email: "Enviar e-mail",
-    outlook_responder_email: "Responder e-mail", calendario_criar: "Criar compromisso", calendario_atualizar: "Alterar compromisso",
+    outlook_responder_email: "Responder e-mail", outlook_encaminhar_email: "Encaminhar e-mail",
+    calendario_criar: "Criar compromisso", calendario_atualizar: "Alterar compromisso",
     outlook_salvar_assinatura: "Salvar assinatura", outlook_gerenciar_assinatura: "Configurar assinatura",
     contatos_criar: "Cadastrar contato", agendar_reuniao: "Agendar reunião", remarcar_ou_cancelar_reuniao: "Reunião (remarcar/cancelar)",
     cadastrar_fornecedor: "Cadastrar fornecedor", editar_fornecedor: "Editar fornecedor",
@@ -326,7 +327,17 @@
     box.hidden = false;
     $("[data-intel-ms-label]").textContent = ms.connected ? `Microsoft: ${ms.email || "conectada"}` : "Microsoft não conectada";
     $("[data-intel-ms-connect]").hidden = !!ms.connected;
+    const reauthBtn = $("[data-intel-ms-reauth]");
+    if (reauthBtn) {
+      reauthBtn.hidden = !ms.connected;
+      reauthBtn.textContent = ms.needs_reauth ? "Atualizar permissões" : "Renovar acesso";
+      reauthBtn.classList.toggle("is-warn", !!ms.needs_reauth);
+      reauthBtn.title = (ms.missing_scopes || []).length ? `Permissões pendentes: ${ms.missing_scopes.join(", ")}` : "Reautorizar conta Microsoft mantendo seu histórico e assinatura";
+    }
     $("[data-intel-ms-disconnect]").hidden = !ms.connected;
+    if (ms.connected && ms.needs_reauth && (ms.missing_scopes || []).length && !notice.textContent) {
+      say(`Permissão Microsoft pendente (${ms.missing_scopes.join(", ")}). Clique em "Atualizar permissões" no topo para habilitar logotipos inline e encaminhamentos completos.`, "warn");
+    }
   }
   $("[data-intel-ms-disconnect]").onclick = async () => {
     if (!confirm("Desconectar sua conta Microsoft do PRM Intelligence? Os acessos guardados serão apagados.")) return;
@@ -558,6 +569,54 @@
           li.append(meta, btn); sigSentList.append(li);
         });
       } catch (e) { sigSentList.replaceChildren(el("li", "intel-list-empty", e.message)); }
+    };
+    const checkUpdateBtn = $("[data-intel-sig-check-update]");
+    if (checkUpdateBtn) checkUpdateBtn.onclick = async () => {
+      checkUpdateBtn.disabled = true; saySig("Comparando assinatura salva com os e-mails recentes do Outlook…");
+      sigExtracted.replaceChildren(); sigExtracted.hidden = true;
+      try {
+        const res = await api("/signatures/check-update", {method: "POST", body: JSON.stringify({})});
+        if (!res.atualizacao_disponivel) {
+          saySig(res.mensagem || "Sua assinatura salva já está atualizada.", "ok");
+          return;
+        }
+        sigExtracted.hidden = false;
+        const diff = res.diferencas || {};
+        sigExtracted.append(el("p", "intel-side-note", `Nova assinatura detectada em “${res.assunto_origem}” (confiança ${res.confianca}) · ${diff.imagens_antes ?? 0} → ${diff.imagens_depois ?? 0} imagem(ns) inline`));
+        const fr = document.createElement("iframe");
+        fr.className = "intel-preview-frame"; fr.setAttribute("sandbox", ""); fr.setAttribute("referrerpolicy", "no-referrer"); fr.srcdoc = res.html_doc;
+        const confirmUpdBtn = el("button", "intel-btn is-primary", res.assinatura_atual_id ? "Confirmar atualização da assinatura salva" : "Salvar como nova assinatura");
+        confirmUpdBtn.type = "button";
+        confirmUpdBtn.onclick = async () => {
+          confirmUpdBtn.disabled = true;
+          try {
+            const payloadAssets = (res.assets || []).map(a => ({content_id: a.content_id, name: a.name, content_type: a.content_type, content_base64: a.content_base64}));
+            if (res.assinatura_atual_id) {
+              await api(`/signatures/${res.assinatura_atual_id}`, {method: "PATCH", body: JSON.stringify({
+                html: res.html || "",
+                texto: res.texto || "",
+                assets: payloadAssets,
+              })});
+            } else {
+              await api("/signatures", {method: "POST", body: JSON.stringify({
+                nome: res.conta_email ? `Outlook (${res.conta_email})` : "Outlook",
+                conta_email: res.conta_email || "",
+                html: res.html || "",
+                texto: res.texto || "",
+                assets: payloadAssets,
+                origem: "outlook_sent",
+                referencia: res.referencia || "",
+              })});
+            }
+            sigExtracted.hidden = true; sigExtracted.replaceChildren();
+            saySig("Assinatura atualizada após sua confirmação.", "ok");
+            await loadSignatures();
+          } catch (e) { saySig(e.message, "error"); confirmUpdBtn.disabled = false; }
+        };
+        sigExtracted.append(fr, confirmUpdBtn);
+        saySig("");
+      } catch (e) { saySig(e.message, "error"); }
+      finally { checkUpdateBtn.disabled = false; }
     };
     if (sigForm) sigForm.onsubmit = async event => {
       event.preventDefault(); saySig("");

@@ -224,7 +224,7 @@ class Settings(BaseSettings):
     intelligence_ms_client_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     intelligence_ms_tenant: str = "common"
     intelligence_ms_redirect_uri: str = ""
-    intelligence_ms_scopes: str = "User.Read offline_access Mail.Read Mail.Send Calendars.ReadWrite Contacts.ReadWrite"
+    intelligence_ms_scopes: str = "User.Read offline_access Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.ReadWrite"
     # Chave AES-256 (base64, 32 bytes) que cifra os tokens Microsoft. Sem ela, a conexão Microsoft fica indisponível.
     intelligence_token_key: SecretStr = Field(default=SecretStr(""), repr=False)
     # Memória individual persistente (somente contexto relevante é injetado por pergunta).

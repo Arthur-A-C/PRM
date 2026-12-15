@@ -20,6 +20,7 @@
       <span class="intel-ms" data-intel-ms hidden>
         <span class="intel-ms-label" data-intel-ms-label></span>
         <a class="intel-ms-btn" data-intel-ms-connect href="/api/v1/intelligence/microsoft/connect" hidden>Conectar Microsoft</a>
+        <a class="intel-ms-btn" data-intel-ms-reauth href="/api/v1/intelligence/microsoft/connect?reauth=1" hidden>Atualizar permissões</a>
         <button type="button" class="intel-ms-btn" data-intel-ms-disconnect hidden>Desconectar</button>
       </span>
     </header>
@@ -63,6 +64,7 @@
       <summary>Importar dos Itens Enviados do Outlook</summary>
       <div class="intel-sig-import-bar">
         <button type="button" class="intel-btn" data-intel-sig-load-sent>Carregar últimos enviados</button>
+        <button type="button" class="intel-btn" data-intel-sig-check-update>Verificar atualização no Outlook</button>
       </div>
       <ul class="intel-sig-sent-list" data-intel-sig-sent-list></ul>
       <div class="intel-sig-extracted" data-intel-sig-extracted hidden></div>
