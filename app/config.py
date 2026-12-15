@@ -237,7 +237,9 @@ class Settings(BaseSettings):
     intelligence_automation_enabled: bool = False
     # Motor proativo e seleção dinâmica de capacidades (Fase 3).
     intelligence_proactive_enabled: bool = True
-    intelligence_proactive_interval_seconds: int = Field(default=300, ge=30, le=3600)
+    intelligence_proactive_interval_seconds: int = Field(default=120, ge=30, le=3600)
+    intelligence_proactive_ai_enabled: bool = True
+    intelligence_proactive_ai_daily_limit: int = Field(default=30, ge=0, le=200)
     intelligence_max_selected_tools: int = Field(default=28, ge=8, le=60)
 
     @model_validator(mode="after")

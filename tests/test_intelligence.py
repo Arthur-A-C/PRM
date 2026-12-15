@@ -375,14 +375,15 @@ def test_migration_matches_models(world):
     from sqlalchemy import inspect
     fresh = create_engine("sqlite://", poolclass=StaticPool)
     Organization.__table__.create(fresh); User.__table__.create(fresh)
-    for table in MEETING_TABLES:
-        table.create(fresh)
+    for t in (*MEETING_TABLES, *(m.__table__ for m in SUPPLIER_MODELS)):
+        t.create(fresh)
     modules = []
     for name in ("20261211_0028_prm_intelligence", "20261212_0029_intelligence_files_accounts_automation",
                  "20261212_0030_intelligence_memory_and_calendar_sync",
                  "20261214_0031_intelligence_proactive_and_scheduling",
                  "20261215_0032_intelligence_email_signatures",
-                 "20261215_0033_signature_account_fk_set_null"):
+                 "20261215_0033_signature_account_fk_set_null",
+                 "20261215_0034_proactive_outlook_monitoring"):
         spec = importlib.util.spec_from_file_location(name, Path(f"migrations/versions/{name}.py"))
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         modules.append(module)

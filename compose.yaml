@@ -70,6 +70,28 @@ x-store-credentials: &store-credentials
   PORTWELL_WP_USER: ${PORTWELL_WP_USER:-}
   PORTWELL_WP_APP_PASSWORD: ${PORTWELL_WP_APP_PASSWORD:-}
 
+# Variáveis do PRM Intelligence: compartilhadas entre `api` e `worker-alerts` (monitoramento proativo em segundo plano).
+x-intelligence: &intelligence-env
+  PRM_INTELLIGENCE_ENABLED: ${PRM_INTELLIGENCE_ENABLED:-false}
+  PRM_INTELLIGENCE_API_KEY: ${PRM_INTELLIGENCE_API_KEY:-}
+  PRM_INTELLIGENCE_ALLOW_SHARED_KEY: ${PRM_INTELLIGENCE_ALLOW_SHARED_KEY:-false}
+  PRM_INTELLIGENCE_MODEL: ${PRM_INTELLIGENCE_MODEL:-claude-haiku-5-5}
+  PRM_INTELLIGENCE_FALLBACKS: ${PRM_INTELLIGENCE_FALLBACKS:-false}
+  PRM_INTELLIGENCE_EFFORT: ${PRM_INTELLIGENCE_EFFORT:-medium}
+  PRM_INTELLIGENCE_CONFIRM_WRITES: ${PRM_INTELLIGENCE_CONFIRM_WRITES:-true}
+  PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER: ${PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER:-150}
+  PRM_INTELLIGENCE_STORAGE_DIR: /app/data/products/intelligence
+  PRM_INTELLIGENCE_MS_CLIENT_ID: ${PRM_INTELLIGENCE_MS_CLIENT_ID:-}
+  PRM_INTELLIGENCE_MS_CLIENT_SECRET: ${PRM_INTELLIGENCE_MS_CLIENT_SECRET:-}
+  PRM_INTELLIGENCE_MS_TENANT: ${PRM_INTELLIGENCE_MS_TENANT:-common}
+  PRM_INTELLIGENCE_MS_REDIRECT_URI: ${PRM_INTELLIGENCE_MS_REDIRECT_URI:-}
+  PRM_INTELLIGENCE_TOKEN_KEY: ${PRM_INTELLIGENCE_TOKEN_KEY:-}
+  PRM_INTELLIGENCE_AUTOMATION_ENABLED: ${PRM_INTELLIGENCE_AUTOMATION_ENABLED:-false}
+  PRM_INTELLIGENCE_PROACTIVE_ENABLED: ${PRM_INTELLIGENCE_PROACTIVE_ENABLED:-true}
+  PRM_INTELLIGENCE_PROACTIVE_INTERVAL_SECONDS: ${PRM_INTELLIGENCE_PROACTIVE_INTERVAL_SECONDS:-120}
+  PRM_INTELLIGENCE_PROACTIVE_AI_ENABLED: ${PRM_INTELLIGENCE_PROACTIVE_AI_ENABLED:-true}
+  PRM_INTELLIGENCE_PROACTIVE_AI_DAILY_LIMIT: ${PRM_INTELLIGENCE_PROACTIVE_AI_DAILY_LIMIT:-30}
+
 x-hardening: &hardening
   init: true
   restart: unless-stopped
@@ -162,7 +184,7 @@ services:
     <<: *app
     mem_limit: ${PRM_API_MEM_LIMIT:-4g}
     environment:
-      <<: [*environment, *store-credentials]
+      <<: [*environment, *store-credentials, *intelligence-env]
       # Só o gateway pode informar o IP/protocolo do cliente (X-Forwarded-*); necessário para HTTPS e limite de login.
       FORWARDED_ALLOW_IPS: ${PRM_GATEWAY_IP:-172.16.250.10}
       # No Docker Desktop (Windows) todos os clientes chegam com o mesmo IP da rede Docker: o limite "por IP" vira um
@@ -183,24 +205,6 @@ services:
       PRM_RADAR_BRAVE_API_KEY: ${PRM_RADAR_BRAVE_API_KEY:-}
       PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH: ${PRM_RADAR_BRAVE_MAX_QUERIES_PER_SEARCH:-8}
       PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT: ${PRM_RADAR_BRAVE_DAILY_QUERY_LIMIT:-20}
-      # PRM Intelligence (docs/PRM_INTELLIGENCE.md). Desligado por padrão; a chave fica só na API.
-      PRM_INTELLIGENCE_ENABLED: ${PRM_INTELLIGENCE_ENABLED:-false}
-      PRM_INTELLIGENCE_API_KEY: ${PRM_INTELLIGENCE_API_KEY:-}
-      PRM_INTELLIGENCE_ALLOW_SHARED_KEY: ${PRM_INTELLIGENCE_ALLOW_SHARED_KEY:-false}
-      PRM_INTELLIGENCE_MODEL: ${PRM_INTELLIGENCE_MODEL:-claude-haiku-5-5}
-      PRM_INTELLIGENCE_FALLBACKS: ${PRM_INTELLIGENCE_FALLBACKS:-false}
-      PRM_INTELLIGENCE_EFFORT: ${PRM_INTELLIGENCE_EFFORT:-medium}
-      PRM_INTELLIGENCE_CONFIRM_WRITES: ${PRM_INTELLIGENCE_CONFIRM_WRITES:-true}
-      PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER: ${PRM_INTELLIGENCE_DAILY_REQUESTS_PER_USER:-150}
-      # Anexos do chat no volume persistente (mesma pasta-mãe dos documentos de fornecedores).
-      PRM_INTELLIGENCE_STORAGE_DIR: /app/data/products/intelligence
-      # Microsoft 365 (docs/PRM_INTELLIGENCE.md, "Microsoft 365"): vazio = conexão Microsoft indisponível.
-      PRM_INTELLIGENCE_MS_CLIENT_ID: ${PRM_INTELLIGENCE_MS_CLIENT_ID:-}
-      PRM_INTELLIGENCE_MS_CLIENT_SECRET: ${PRM_INTELLIGENCE_MS_CLIENT_SECRET:-}
-      PRM_INTELLIGENCE_MS_TENANT: ${PRM_INTELLIGENCE_MS_TENANT:-common}
-      PRM_INTELLIGENCE_MS_REDIRECT_URI: ${PRM_INTELLIGENCE_MS_REDIRECT_URI:-}
-      PRM_INTELLIGENCE_TOKEN_KEY: ${PRM_INTELLIGENCE_TOKEN_KEY:-}
-      PRM_INTELLIGENCE_AUTOMATION_ENABLED: ${PRM_INTELLIGENCE_AUTOMATION_ENABLED:-false}
     secrets: [prm_mfa_keys]
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
@@ -232,6 +236,8 @@ services:
   worker-alerts:
     <<: *app
     mem_limit: 1g
+    environment:
+      <<: [*environment, *intelligence-env]
     command: [python, docker/worker.py, alerts]
 
 

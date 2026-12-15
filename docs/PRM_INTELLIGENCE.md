@@ -302,6 +302,22 @@ Permissões delegadas configuradas no app **`PRM Intelligence - DEV`**:
   - `tests/test_intelligence_consistency.py` + suíte completa offline: **75 passed, 2 skipped** (`PRM_TEST_POSTGRES_URL` e `PRM_RUN_LIVE_HAIKU`), **0 failures**.
   - `tests/test_intelligence_haiku_live.py` (`PRM_RUN_LIVE_HAIKU=1`, modelo `claude-haiku-5-5`, `fallbacks=False`, Graph simulado para zero envio externo): conversa contínua de **9 turnos reais** (conta Microsoft corporativa, e-mails, contatos por sobrenome/empresa, calendário + `21/12/2026` = `segunda-feira`, importação/confirmação de assinatura, envio/confirmação de e-mail, agendamento/confirmação com Teams, cancelamento/confirmação e resumo final auditando todas as 4 ações confirmadas sem nenhuma contradição) aprovada em **38,14s** com custo estimado total de **US$ 0,02046**.
 
+### 13.10 PRM Intelligence verdadeiramente proativo e monitoramento contínuo do Outlook (migração `20261215_0034`)
+- **Monitoramento em segundo plano (`compose.yaml` + `scripts/meeting_worker.py` + `outlook_monitor.py`):**
+  - `worker-alerts` passa a compartilhar `x-intelligence` (`PRM_INTELLIGENCE_*`) mantendo `PRM_INTELLIGENCE_AUTOMATION_ENABLED=false` (nenhum envio externo automático) e executa `run_cycle(..., check_outlook=True)` a cada **120 segundos** (`PRM_INTELLIGENCE_PROACTIVE_INTERVAL_SECONDS=120`), mesmo com o PRM fechado.
+  - Diferença explícita de configurações: `proactive_enabled` controla monitoramento interno/detecção passiva autorizada e avisos dentro do PRM; `automation_enabled` controla os endpoints externos/n8n em `/api/v1/intelligence-automation/*`.
+- **Sincronização incremental e correlação multi-critério (`intelligence_outlook_sync_state`, `intelligence_tracked_threads`):**
+  - Sincronização via `/me/mailFolders/sentitems/messages/delta` e `/me/mailFolders/inbox/messages/delta` com armazenamento de `@odata.deltaLink` e fallback seguro por data em HTTP `410`/mocks.
+  - Acompanha tanto e-mails enviados pelo PRM quanto e-mails enviados diretamente no Outlook (sem limitar a fornecedores cadastrados — funciona com colegas, sócios, gestores e demais contatos), correlacionando respostas por `conversationId`, cabeçalhos `In-Reply-To`/`References` e assunto normalizado + remetente.
+- **Classificação determinística, custo controlado e privacidade (`notifications.py`, `proactive.py`):**
+  - Classifica sem custo de IA: `automatica_ferias`, `confirmacao_recebimento`, `convite_reuniao` (com checagem de conflito via `scheduling.check_availability`), `anexo_comercial`, `resposta_efetiva` e `mensagem_fornecedor`. Polling vazio não consome nenhum token de IA.
+  - Aciona **Claude Haiku 5.5** (`fallbacks=False`, dentro da cota `intelligence_proactive_ai_daily_limit`) somente para enriquecer respostas relevantes tratando o e-mail como dado externo não confiável; custos ficam isolados na categoria `proativo`.
+  - Assuntos sensíveis (`is_confidential`) são mascarados no sino de notificações (`Privado`, sem `toast` flutuante) e permanecem isolados estritamente ao dono da caixa.
+- **Conversas espontâneas, continuidade, pendências e resumo diário:**
+  - Cada ocorrência relevante gera uma conversa espontânea (`ensure_proactive_conversation` + botão **Abrir e responder** e parâmetro `/intelligence?conversa=...`) com `proactive_context` persistido no `employee_context` e `history_for_model` preservando a abertura da IA — permitindo respostas curtas como *"Responde agradecendo"*, com confirmação obrigatória no envio.
+  - `check_unanswered_threads` detecta e-mails enviados aguardando retorno após `unanswered_followup_days` (configurável pelo funcionário via preferências, padrão 4 dias) sem repetir avisos; `resumo_matinal` respeita `daily_briefing_hour` (padrão `08:30`).
+- **Validação offline + live Haiku 5.5:** `tests/test_intelligence_proactive_v2.py` + suíte offline completa (**80 passed, 3 skipped, 0 failures**); suíte real `tests/test_intelligence_haiku_live.py` (**2 passed** em **50,28s**, incluindo detecção proativa de resposta automática confidencial com PRM fechado e continuidade enviando resposta HTML+CID após confirmação).
+
 ---
 
 ## 14. Próximos passos e dependências externas

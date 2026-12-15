@@ -6,7 +6,7 @@ Cada linha pertence a uma organização e a um funcionário. As ações guardam 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -188,6 +188,9 @@ class IntelligenceEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     suggested_actions: Mapped[list] = mapped_column(JSON, default=list)
     ai_enriched: Mapped[bool] = mapped_column(Boolean, default=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intelligence_conversations.id", ondelete="SET NULL"), nullable=True, index=True)
+    is_confidential: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class IntelligenceUserPreference(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -215,6 +218,9 @@ class IntelligenceUserPreference(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     max_daily_proactive: Mapped[int] = mapped_column(Integer, default=20)
     digest_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     muted_event_types: Mapped[list] = mapped_column(JSON, default=list)
+    outlook_monitoring_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    unanswered_followup_days: Mapped[int] = mapped_column(Integer, default=4)
+    daily_briefing_hour: Mapped[str] = mapped_column(String(5), default="08:30")
 
 
 class IntelligenceScheduleHold(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -275,8 +281,52 @@ class IntelligenceEmailSignatureAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base)
     is_inline: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class IntelligenceOutlookSyncState(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Cursor incremental (deltaLink) da caixa de entrada e enviados do Outlook de cada funcionário."""
+    __tablename__ = "intelligence_outlook_sync_state"
+    __table_args__ = (Index("uq_intel_ms_sync_user_acct", "user_id", "account_email", unique=True),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    account_email: Mapped[str] = mapped_column(String(320), default="")
+    inbox_delta_link: Mapped[str] = mapped_column(Text, default="")
+    sent_delta_link: Mapped[str] = mapped_column(Text, default="")
+    inbox_last_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
+
+class IntelligenceTrackedThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Conversa/e-mail enviado pelo funcionário (no PRM ou direto no Outlook) monitorado quanto a respostas ou pendência."""
+    __tablename__ = "intelligence_tracked_threads"
+    __table_args__ = (
+        Index("uq_intel_tracked_user_sent", "user_id", "sent_message_id", unique=True),
+        Index("ix_intel_tracked_pending", "user_id", "has_reply", "sent_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    account_email: Mapped[str] = mapped_column(String(320), default="")
+    conversation_id_ext: Mapped[str] = mapped_column(String(400), default="", index=True)
+    internet_message_id: Mapped[str] = mapped_column(String(400), default="", index=True)
+    sent_message_id: Mapped[str] = mapped_column(String(400))
+    subject: Mapped[str] = mapped_column(String(300), default="")
+    recipients_json: Mapped[list] = mapped_column(JSON, default=list)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True)
+    supplier_name: Mapped[str] = mapped_column(String(200), default="")
+    has_reply: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_reply_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_reply_message_id: Mapped[str] = mapped_column(String(400), default="")
+    reply_kind: Mapped[str] = mapped_column(String(40), default="")
+    followup_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_confidential: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 INTELLIGENCE_MODELS = (IntelligenceConversation, IntelligenceMessage, IntelligenceAction, IntelligenceFile,
                        IntelligenceExternalAccount, IntelligenceServiceToken, IntelligenceAutomationRun,
                        IntelligenceMemory, IntelligenceCalendarLink,
                        IntelligenceEvent, IntelligenceUserPreference, IntelligenceScheduleHold,
-                       IntelligenceEmailSignature, IntelligenceEmailSignatureAsset)
+                       IntelligenceEmailSignature, IntelligenceEmailSignatureAsset,
+                       IntelligenceOutlookSyncState, IntelligenceTrackedThread)

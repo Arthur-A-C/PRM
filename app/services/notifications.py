@@ -273,21 +273,28 @@ def entries(db, user):
             if ev.status == "adiado" and ev.snooze_until and aware(ev.snooze_until) > now:
                 continue
             unread_flag = ev.read_at is None
+            is_conf = bool(getattr(ev, "is_confidential", False))
+            title_txt = "Nova atualização privada no PRM Intelligence" if is_conf else ev.title
+            msg_txt = (
+                "Você recebeu uma mensagem confidencial. Abra o PRM Intelligence para visualizar com segurança."
+                if is_conf else ev.message
+            )
+            url_txt = f"/intelligence?conversa={ev.conversation_id}" if getattr(ev, "conversation_id", None) else (ev.source_link or "/intelligence")
             output.append({
                 "key": f"p:{ev.id}",
                 "id": str(ev.id),
                 "kind": ev.event_type,
-                "label": "Proativo",
+                "label": "Privado" if is_conf else "Proativo",
                 "at": aware(ev.created_at).isoformat(),
                 "unread": unread_flag,
                 "resolved": False,
-                "toast": unread_flag and ev.priority == "alta",
-                "tone": "alert" if ev.priority == "alta" else "info",
-                "title": ev.title,
-                "text": ev.message,
+                "toast": unread_flag and ev.priority == "alta" and not is_conf,
+                "tone": "alert" if ev.priority == "alta" and not is_conf else "info",
+                "title": title_txt,
+                "text": msg_txt,
                 "icon": "sparkle",
                 "category": "PRM Intelligence",
-                "url": ev.source_link or "/intelligence",
+                "url": url_txt,
                 "priority": ev.priority,
                 "_unread_ids": [],
                 "_unread_proactive_id": ev.id if unread_flag else None,

@@ -327,6 +327,35 @@ def conversation_actions_context(db, user, conversation_id, *, tz=None, limit: i
     return "\n".join(lines)
 
 
+def proactive_conversation_context(db, user, conversation_id) -> str:
+    """Injeta identificadores reais de acontecimentos proativos desta conversa para continuidade imediata."""
+    if db is None or user is None or conversation_id is None:
+        return ""
+    rows = list(db.scalars(
+        select(IntelligenceMessage).where(
+            IntelligenceMessage.conversation_id == conversation_id,
+            IntelligenceMessage.user_id == user.id,
+            IntelligenceMessage.organization_id == user.organization_id,
+            IntelligenceMessage.role == "assistant",
+        ).order_by(IntelligenceMessage.seq.desc()).limit(10)
+    ))
+    contexts = []
+    for r in reversed(rows):
+        pctx = (r.data or {}).get("proactive_context")
+        if isinstance(pctx, dict) and pctx:
+            contexts.append(pctx)
+    if not contexts:
+        return ""
+    lines = ["Contexto do acontecimento proativo desta conversa (use esses IDs reais ao responder comandos curtos como 'responde', 'mostra o original' ou 'cria lembrete'):"]
+    for c in contexts[-3:]:
+        parts = []
+        for k in ("tipo_mensagem", "remetente_nome", "remetente_email", "assunto_original", "assunto", "email_id", "conversa_outlook_id", "email_original_id", "fornecedor_nome", "fornecedor_id", "prazo_ou_pendencia"):
+            if c.get(k):
+                parts.append(f"{k}={c[k]}")
+        lines.append("- " + " | ".join(parts))
+    return "\n".join(lines)
+
+
 def employee_context(db, user, *, settings=None, conversation_id=None, available_tools=None):
     """Dados factuais enviados ao modelo a cada pergunta (curtos; nada de credenciais)."""
     from app.models import Organization
@@ -368,6 +397,9 @@ def employee_context(db, user, *, settings=None, conversation_id=None, available
     if available_tools:
         lines.append(capabilities.capability_summary_for_context(SimpleNamespace(user=user, db=db, settings=settings), available_tools))
     if conversation_id is not None:
+        pro_ctx = proactive_conversation_context(db, user, conversation_id)
+        if pro_ctx:
+            lines.append(pro_ctx)
         ledger = conversation_actions_context(db, user, conversation_id, tz=tz)
         if ledger:
             lines.append(ledger)
@@ -457,8 +489,13 @@ def history_for_model(db, conversation, settings, exclude_id=None):
         kept.append(turn)
         used += len(turn["content"])
     kept.reverse()
-    while kept and kept[0]["role"] != "user":
-        kept.pop(0)
+    starts_proactive = bool(rows and rows[0].role == "assistant" and (rows[0].data or {}).get("proactive_event_id"))
+    if kept and kept[0]["role"] != "user":
+        if starts_proactive:
+            kept.insert(0, {"role": "user", "content": "[Abertura proativa exibida ao funcionário pelo PRM Intelligence]"})
+        else:
+            while kept and kept[0]["role"] != "user":
+                kept.pop(0)
     return kept
 
 

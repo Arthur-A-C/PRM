@@ -313,3 +313,164 @@ def test_long_live_conversation_with_haiku_5_5_never_contradicts_backend(tmp_pat
         print(f"\n=== LIVE HAIKU 5.5 TRANSCRIPT ({len(transcript)} turns, est_cost_usd={total_cost:.5f}) ===")
         for item in transcript:
             print(f"[{item['turno']}] cards={item['cards']} cost={item['cost_usd']}\n  R: {item['resposta'][:400]}")
+
+
+@pytest.mark.skipif(not _has_live_haiku(), reason="Defina PRM_RUN_LIVE_HAIKU=1 e PRM_INTELLIGENCE_API_KEY para testar Haiku 5.5 real.")
+def test_proactive_reply_detection_and_continuity_with_live_haiku_5_5(tmp_path, monkeypatch):
+    """Cenário completo de proatividade com Claude Haiku 5.5 real (PRM fechado → detecção → continuidade → resposta com assinatura)."""
+    from datetime import datetime, timezone
+    import conftest as root_conftest
+    from app.models.intelligence import IntelligenceEvent
+    from app.services.intelligence import proactive, signatures
+
+    allowed_ips = {info[4][0] for info in socket.getaddrinfo("api.anthropic.com", 443, type=socket.SOCK_STREAM)}
+
+    def _allow_anthropic(real):
+        def _connect(sock, address):
+            if root_conftest._is_local(address) or (isinstance(address, tuple) and str(address[0]) in allowed_ips):
+                return real(sock, address)
+            raise RuntimeError(f"Conexão de rede real bloqueada nos testes: {address!r}")
+        return _connect
+
+    monkeypatch.setattr(socket.socket, "connect", _allow_anthropic(root_conftest._real_connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", _allow_anthropic(root_conftest._real_connect_ex))
+
+    engine_ = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    tables = [Organization.__table__, User.__table__, *MEETING_TABLES, *(m.__table__ for m in (*SUPPLIER_MODELS, *INTELLIGENCE_MODELS))]
+    Organization.metadata.create_all(engine_, tables=tables)
+
+    with Session(engine_, expire_on_commit=False) as db:
+        org = Organization(name="Grupo Choice")
+        db.add(org)
+        db.flush()
+        user = User(organization_id=org.id, name="Kauê Borges", email="kaue.borges@choicetech.com.br", password_hash="x", role="desenvolvedor", active=True)
+        db.add(user)
+        db.commit()
+
+    api_key = os.environ.get("PRM_INTELLIGENCE_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or ""
+    settings = Settings(
+        _env_file=None,
+        intelligence_enabled=True,
+        intelligence_api_key=api_key,
+        intelligence_model="claude-haiku-5-5",
+        intelligence_fallbacks=False,
+        intelligence_automation_enabled=False,
+        intelligence_proactive_enabled=True,
+        intelligence_proactive_ai_enabled=True,
+        intelligence_storage_dir=str(tmp_path / "intel"),
+        intelligence_ms_client_id="894bbc97-c5a6-4979-9937-24428450d373",
+        intelligence_ms_tenant="common",
+        intelligence_ms_redirect_uri="http://localhost:8002/api/v1/intelligence/microsoft/callback",
+        intelligence_token_key=base64.urlsafe_b64encode(b"k" * 32).decode("ascii"),
+    )
+
+    state = {"drafts_patched": [], "sent_drafts": []}
+
+    def graph(req: httpx2.Request):
+        url = str(req.url)
+        p = req.url.path
+        if "oauth2/v2.0/token" in url:
+            return httpx2.Response(200, json={
+                "access_token": "AT-PRO-LIVE", "refresh_token": "RT-PRO-LIVE", "expires_in": 3600,
+                "scope": settings.intelligence_ms_scopes,
+                "id_token": _jwt({"preferred_username": "kaue.borges@choicetech.com.br", "name": "Kauê Borges", "tid": "51751dcb-745e-4454-b778-703c2134994e"}),
+            })
+        if "/sentitems/messages/delta" in url:
+            return httpx2.Response(200, json={
+                "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/sentitems/messages/delta?$deltatoken=S_LIVE",
+                "value": [{
+                    "id": "SENT-LUIZ-LIVE-1", "conversationId": "CONV-LUIZ-LIVE",
+                    "internetMessageId": "<luiz-live-1@choicetech.com.br>",
+                    "subject": "Pedido de aumento salarial",
+                    "from": {"emailAddress": {"address": "kaue.borges@choicetech.com.br", "name": "Kauê Borges"}},
+                    "toRecipients": [{"emailAddress": {"address": "luiz@choicetech.com.br", "name": "Luiz"}}],
+                    "sentDateTime": "2026-12-15T11:00:00Z",
+                }],
+            })
+        if "/inbox/messages/delta" in url:
+            return httpx2.Response(200, json={
+                "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=I_LIVE",
+                "value": [{
+                    "id": "MSG-LUIZ-REPLY-LIVE-1", "conversationId": "CONV-LUIZ-LIVE",
+                    "subject": "Re: Pedido de aumento salarial",
+                    "from": {"emailAddress": {"address": "luiz@choicetech.com.br", "name": "Luiz"}},
+                    "toRecipients": [{"emailAddress": {"address": "kaue.borges@choicetech.com.br"}}],
+                    "receivedDateTime": "2026-12-15T14:00:00Z",
+                    "bodyPreview": "Estou de férias e retorno em 2027.",
+                    "body": {"contentType": "Text", "content": "Olá Kauê, estou de férias e retorno em janeiro de 2027."},
+                }],
+            })
+        if req.method == "GET" and p.endswith("/me/messages/MSG-LUIZ-REPLY-LIVE-1"):
+            return httpx2.Response(200, json={
+                "id": "MSG-LUIZ-REPLY-LIVE-1", "conversationId": "CONV-LUIZ-LIVE",
+                "subject": "Re: Pedido de aumento salarial",
+                "from": {"emailAddress": {"address": "luiz@choicetech.com.br", "name": "Luiz"}},
+                "toRecipients": [{"emailAddress": {"address": "kaue.borges@choicetech.com.br"}}],
+                "body": {"contentType": "Text", "content": "Olá Kauê, estou de férias e retorno em janeiro de 2027."},
+                "bodyPreview": "Estou de férias e retorno em 2027.",
+            })
+        if req.method == "POST" and p.endswith("/createReply"):
+            return httpx2.Response(201, json={"id": "DRAFT-LUIZ-1", "body": {"contentType": "HTML", "content": "<html><body><div id='divRplyFwdMsg'>Original Luiz</div></body></html>"}})
+        if req.method == "POST" and p.endswith("/attachments"):
+            return httpx2.Response(201, json={"id": "ATT-LIVE"})
+        if req.method == "PATCH" and p.endswith("/me/messages/DRAFT-LUIZ-1"):
+            state["drafts_patched"].append(json.loads(req.content.decode()))
+            return httpx2.Response(200, json={})
+        if req.method == "POST" and p.endswith("/me/messages/DRAFT-LUIZ-1/send"):
+            state["sent_drafts"].append("DRAFT-LUIZ-1")
+            return httpx2.Response(202)
+        return httpx2.Response(200, json={"value": []})
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[get_current_auth] = lambda: SimpleNamespace(user=user, login_session=SimpleNamespace(csrf_hash=hash_secret("csrf")))
+
+    def db_session():
+        with Session(engine_, expire_on_commit=False) as s:
+            yield s
+
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[get_settings] = lambda: settings
+
+    microsoft.HTTP_TRANSPORT = httpx2.MockTransport(graph)
+    try:
+        with TestClient(app) as client:
+            start = client.get("/api/v1/intelligence/microsoft/connect", follow_redirects=False)
+            q = parse_qs(urlsplit(start.headers["location"]).query)
+            client.get("/api/v1/intelligence/microsoft/callback", params={"code": "live", "state": q["state"][0]}, follow_redirects=False)
+
+            with Session(engine_) as db:
+                signatures.save_signature(
+                    db, user, name="Choice",
+                    html_body='<p><img src="cid:logo@live" alt="Logo"><br><b>Kauê Borges</b></p>',
+                    assets=[{"content_id": "logo@live", "name": "logo.png", "content_type": "image/png", "content_base64": base64.b64encode(PNG_1).decode("ascii")}],
+                    account_email="kaue.borges@choicetech.com.br",
+                )
+                # PRM fechado: ciclo proativo detecta resposta do Luiz, enriquece com Haiku 5.5 e inicia conversa espontânea
+                stats = proactive.run_cycle(db, settings, now=datetime(2026, 12, 15, 14, 15, tzinfo=timezone.utc), check_outlook=True)
+                assert stats["created"] >= 1
+                ev = db.scalar(select(IntelligenceEvent).where(IntelligenceEvent.source_id == "MSG-LUIZ-REPLY-LIVE-1"))
+                assert ev is not None and ev.conversation_id is not None
+                assert ev.is_confidential is True and ev.ai_enriched is True
+                conv_id = str(ev.conversation_id)
+                print(f"\n=== PROACTIVE HAIKU OPENING ===\n{ev.message}")
+
+            # Funcionário abre a notificação e responde sem repetir nome, e-mail ou assunto
+            r = client.post(
+                f"/api/v1/intelligence/conversations/{conv_id}/messages",
+                headers=H,
+                json={"text": "Responde agradecendo e avisando que falamos quando ele retornar em 2027."},
+            )
+            assert r.status_code == 200
+            evs = sse(r)
+            reply_text = "".join(d.get("delta", "") for k, d in evs if k == "text")
+            cards = actions_of(evs)
+            print(f"\n=== HAIKU CONTINUITY REPLY ===\n{reply_text}\ncards={[c['tool'] for c in cards]}")
+            rep_card = next(c for c in cards if c["tool"] == "outlook_responder_email")
+            assert rep_card["result"]["preview"]["has_signature"] is True
+            assert client.post(f"/api/v1/intelligence/actions/{rep_card['id']}/confirm", headers=H).json()["status"] == "confirmada"
+            assert state["sent_drafts"] == ["DRAFT-LUIZ-1"]
+            assert "Kauê Borges" in state["drafts_patched"][0]["body"]["content"]
+    finally:
+        microsoft.HTTP_TRANSPORT = None
+        engine_.dispose()

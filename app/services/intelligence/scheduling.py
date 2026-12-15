@@ -50,6 +50,9 @@ DEFAULT_PREFS = {
     "max_daily_proactive": 20,
     "digest_enabled": True,
     "muted_event_types": [],
+    "outlook_monitoring_enabled": True,
+    "unanswered_followup_days": 4,
+    "daily_briefing_hour": "08:30",
 }
 
 
@@ -110,6 +113,9 @@ def get_or_default_preferences(db, user) -> dict:
         "max_daily_proactive": row.max_daily_proactive,
         "digest_enabled": row.digest_enabled,
         "muted_event_types": list(row.muted_event_types or []),
+        "outlook_monitoring_enabled": getattr(row, "outlook_monitoring_enabled", True),
+        "unanswered_followup_days": getattr(row, "unanswered_followup_days", 4),
+        "daily_briefing_hour": getattr(row, "daily_briefing_hour", "08:30"),
     }
 
 
@@ -130,7 +136,7 @@ def _ensure_pref_row(db, user) -> IntelligenceUserPreference:
 
 def update_preferences(db, user, **fields) -> dict:
     row = _ensure_pref_row(db, user)
-    for k in ("work_start", "work_end", "lunch_start", "lunch_end", "quiet_hours_start", "quiet_hours_end"):
+    for k in ("work_start", "work_end", "lunch_start", "lunch_end", "quiet_hours_start", "quiet_hours_end", "daily_briefing_hour"):
         if k in fields and fields[k] is not None:
             setattr(row, k, _valid_hhmm(fields[k], k))
     if "min_meeting_start" in fields:
@@ -147,8 +153,9 @@ def update_preferences(db, user, **fields) -> dict:
         if not days:
             raise ToolError("Informe ao menos um dia útil (0=segunda .. 6=domingo).")
         row.work_days = days
-    for k in ("buffer_minutes", "meeting_reminder_minutes", "max_daily_proactive",
-              "avoid_friday_afternoon", "preferred_supplier_period", "proactive_enabled", "digest_enabled"):
+    for k in ("buffer_minutes", "meeting_reminder_minutes", "max_daily_proactive", "unanswered_followup_days",
+              "avoid_friday_afternoon", "preferred_supplier_period", "proactive_enabled", "digest_enabled",
+              "outlook_monitoring_enabled"):
         if k in fields and fields[k] is not None:
             setattr(row, k, fields[k])
     if "muted_event_types" in fields and fields["muted_event_types"] is not None:
@@ -703,6 +710,9 @@ class UpdateSchedulePrefsArgs(Args):
     lembrete_minutos: int | None = Field(default=None, ge=5, le=240)
     fuso_horario: str | None = Field(default=None, max_length=64)
     proativo_ativo: bool | None = None
+    monitorar_outlook: bool | None = None
+    dias_sem_resposta_email: int | None = Field(default=None, ge=1, le=30)
+    horario_resumo_diario: str | None = None
 
 
 def update_schedule_prefs_tool(ctx, args: UpdateSchedulePrefsArgs):
@@ -713,7 +723,8 @@ def update_schedule_prefs_tool(ctx, args: UpdateSchedulePrefsArgs):
         "evitar_sexta_tarde": "avoid_friday_afternoon",
         "periodo_preferido_fornecedores": "preferred_supplier_period",
         "lembrete_minutos": "meeting_reminder_minutes", "fuso_horario": "timezone",
-        "proativo_ativo": "proactive_enabled",
+        "proativo_ativo": "proactive_enabled", "monitorar_outlook": "outlook_monitoring_enabled",
+        "dias_sem_resposta_email": "unanswered_followup_days", "horario_resumo_diario": "daily_briefing_hour",
     }
     sent = {en: getattr(args, pt) for pt, en in mapping.items() if pt in args.model_fields_set}
     prefs = update_preferences(ctx.db, ctx.user, **sent)

@@ -360,10 +360,10 @@
   };
   $("[data-intel-toggle]").onclick = () => root.classList.toggle("is-side-open");
   const proBox = $("[data-intel-proactive]");
-  async function loadProactive() {
+  async function loadProactive(refresh = false) {
     if (!proBox) return;
     try {
-      const data = await api("/proactive?atualizar=true");
+      const data = await api(`/proactive?atualizar=${refresh ? "true" : "false"}`);
       proBox.replaceChildren();
       if (!data.items || !data.items.length) { proBox.hidden = true; return; }
       proBox.hidden = false;
@@ -377,10 +377,29 @@
         titleRow.append(el("span", "intel-proactive-title", ev.titulo));
         cardNode.append(titleRow, el("p", "intel-proactive-msg", ev.mensagem));
         const bar = el("div", "intel-proactive-actions");
+        if (ev.conversa_id) {
+          const openBtn = el("button", "intel-btn is-primary", "Abrir e responder");
+          openBtn.type = "button";
+          openBtn.onclick = async () => {
+            openBtn.disabled = true;
+            try {
+              await api(`/proactive/${ev.id}/open`, {method: "POST"}).catch(() => {});
+              await openConversation(ev.conversa_id);
+              loadList();
+              input.focus();
+            } finally {
+              openBtn.disabled = false;
+            }
+          };
+          bar.append(openBtn);
+        }
         (ev.acoes || []).forEach(act => {
           if (act.prompt) {
-            const b = el("button", "intel-btn is-primary", act.label); b.type = "button";
-            b.onclick = () => send(act.prompt);
+            const b = el("button", ev.conversa_id ? "intel-btn" : "intel-btn is-primary", act.label); b.type = "button";
+            b.onclick = async () => {
+              if (ev.conversa_id && current !== ev.conversa_id) await openConversation(ev.conversa_id);
+              send(act.prompt);
+            };
             bar.append(b);
           } else if (act.href && /^\/(?!\/)/.test(act.href)) {
             const a = el("a", "intel-btn", act.label); a.href = act.href;
@@ -727,16 +746,27 @@
       updateMemCount(config.memories_count || 0);
       updateSigCount(config.signatures_count || 0);
       paintMicrosoft(config.microsoft);
-      const flag = new URLSearchParams(location.search).get("microsoft");
+      const qs = new URLSearchParams(location.search);
+      const flag = qs.get("microsoft");
       if (flag) {
         say({conectado: "Conta Microsoft conectada.", recusado: "Conexão Microsoft cancelada.", erro: "Não foi possível conectar a conta Microsoft. Tente de novo."}[flag] || "", flag === "conectado" ? "" : "warn");
         history.replaceState(null, "", location.pathname);
       }
+      const openConvId = qs.get("conversa");
       const mode = $("[data-intel-mode]");
       mode.hidden = false; mode.textContent = config.confirm_writes ? "Alterações pedem confirmação" : "Alterações simples sem confirmação";
       if (!config.configured) say("A IA ainda não foi configurada pelo administrador (chave da API ou modelo). As conversas ficam salvas, mas não haverá resposta.", "warn");
-    } catch (error) { say(error.message, "error"); }
-    loadList();
-    loadProactive();
+      loadList();
+      if (openConvId) {
+        openConversation(openConvId);
+        history.replaceState(null, "", location.pathname);
+      }
+      loadProactive(true);
+      setInterval(() => { if (!document.hidden && !busy) loadProactive(false); }, 60000);
+    } catch (error) {
+      say(error.message, "error");
+      loadList();
+      loadProactive(false);
+    }
   })();
 })();

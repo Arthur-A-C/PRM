@@ -53,17 +53,19 @@ _last_proactive = 0.0
 
 
 def intelligence_proactive(engine, settings):
-    """Monitoramento proativo determinístico do PRM Intelligence, no máximo no intervalo configurado."""
+    """Monitoramento proativo contínuo do PRM Intelligence + Outlook (padrão a cada 2 minutos)."""
     global _last_proactive
-    interval = getattr(settings, "intelligence_proactive_interval_seconds", 300)
-    if not getattr(settings, "intelligence_proactive_enabled", True) or time.time() - _last_proactive < interval:
+    if not (getattr(settings, "intelligence_enabled", False) and getattr(settings, "intelligence_proactive_enabled", True)):
+        return
+    interval = getattr(settings, "intelligence_proactive_interval_seconds", 120)
+    if time.time() - _last_proactive < interval:
         return
     _last_proactive = time.time()
     try:
         if inspect(engine).has_table("intelligence_events"):
             from app.services.intelligence.proactive import run_cycle
             with Session(engine) as db:
-                stats = run_cycle(db, settings, check_outlook=False)
+                stats = run_cycle(db, settings, check_outlook=True)
             if stats.get("created"):
                 print(f"PRM Intelligence, proativo: {stats}", flush=True)
     except Exception as exc:

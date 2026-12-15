@@ -696,6 +696,23 @@ def _send_preview(ctx, args):
     }
 
 
+def _track_sent_mail_safe(ctx, *, recipients: list[str], subject: str, body_hint: str = "", conversation_id_ext: str = "") -> None:
+    try:
+        from app.services.intelligence import outlook_monitor
+        acct = account_for(ctx.db, ctx.user)
+        outlook_monitor.record_prm_sent_email(
+            ctx.db,
+            ctx.user,
+            account_email=(acct.account_email if acct else "") or ctx.user.email or "",
+            recipients=recipients,
+            subject=subject,
+            conversation_id_ext=conversation_id_ext,
+            body_hint=body_hint,
+        )
+    except Exception:
+        pass
+
+
 def send_mail(ctx, args):
     from app.services.intelligence import signatures as sig_svc
     _valid_emails([*args.para, *args.cc])
@@ -714,6 +731,7 @@ def send_mail(ctx, args):
     if all_atts:
         message_payload["attachments"] = all_atts
     graph(ctx, "POST", "/me/sendMail", body={"message": message_payload, "saveToSentItems": True})
+    _track_sent_mail_safe(ctx, recipients=[*args.para, *args.cc], subject=args.assunto, body_hint=args.corpo)
     return {
         "enviado_para": args.para,
         "assunto": args.assunto,
@@ -897,6 +915,7 @@ def forward_mail(ctx, args):
             extra_patch=extra_patch,
             op_label="encaminhar o e-mail",
         )
+        _track_sent_mail_safe(ctx, recipients=[*args.para, *args.cc], subject="Encaminhamento", body_hint=args.comentario or "")
         return {
             "encaminhado_para": args.para,
             "formato": "HTML",
@@ -908,6 +927,7 @@ def forward_mail(ctx, args):
         "toRecipients": _recipients(args.para),
         "comment": final_html,
     })
+    _track_sent_mail_safe(ctx, recipients=[*args.para, *args.cc], subject="Encaminhamento", body_hint=args.comentario or "")
     return {
         "encaminhado_para": args.para,
         "formato": "HTML",

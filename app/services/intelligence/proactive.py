@@ -18,7 +18,7 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from app.models import User
-from app.models.intelligence import IntelligenceCalendarLink, IntelligenceEvent
+from app.models.intelligence import IntelligenceCalendarLink, IntelligenceConversation, IntelligenceEvent, IntelligenceMessage, IntelligenceTrackedThread
 from app.models.meetings import Activity, Meeting
 from app.models.suppliers import Supplier, SupplierDocument, SupplierInteraction
 from app.services.access import MANAGERS
@@ -70,10 +70,92 @@ def serialize_event(row: IntelligenceEvent) -> dict:
         "origem_tipo": row.source_kind,
         "origem_id": row.source_id,
         "link": row.source_link or "/intelligence",
+        "conversa_id": str(row.conversation_id) if getattr(row, "conversation_id", None) else None,
+        "confidencial": bool(getattr(row, "is_confidential", False)),
+        "enriquecido_ia": bool(row.ai_enriched),
+        "custo_ia_usd": getattr(row, "ai_cost_usd", None),
         "acoes": list(row.suggested_actions or []),
         "lido": row.read_at is not None,
         "criado_em": created.isoformat() if created else None,
     }
+
+
+def ensure_proactive_conversation(
+    db,
+    user,
+    event: IntelligenceEvent,
+    *,
+    proactive_context: dict,
+    usage: dict | None = None,
+    cost_usd: float | None = None,
+    model: str = "",
+    conv_title: str = "",
+) -> uuid.UUID | None:
+    """Cria ou reutiliza uma conversa espontânea do funcionário para permitir continuidade direta."""
+    if not inspect(db.connection()).has_table("intelligence_conversations"):
+        return None
+    ext_conv = str((proactive_context or {}).get("conversa_outlook_id") or "").strip()
+    conv = None
+    if ext_conv:
+        prev_ev = db.scalar(select(IntelligenceEvent).where(
+            IntelligenceEvent.user_id == user.id,
+            IntelligenceEvent.organization_id == user.organization_id,
+            IntelligenceEvent.conversation_id.is_not(None),
+            IntelligenceEvent.id != event.id,
+        ).order_by(IntelligenceEvent.created_at.desc()).limit(30))
+        # Procura conversa existente da mesma thread Outlook nos eventos recentes do mesmo usuário
+        for candidate in db.scalars(select(IntelligenceEvent).where(
+            IntelligenceEvent.user_id == user.id,
+            IntelligenceEvent.organization_id == user.organization_id,
+            IntelligenceEvent.conversation_id.is_not(None),
+            IntelligenceEvent.id != event.id,
+        ).order_by(IntelligenceEvent.created_at.desc()).limit(30)):
+            msg_row = db.scalar(select(IntelligenceMessage).where(
+                IntelligenceMessage.conversation_id == candidate.conversation_id,
+                IntelligenceMessage.user_id == user.id,
+            ).order_by(IntelligenceMessage.seq.asc()))
+            ctx_ext = (((msg_row.data or {}).get("proactive_context") or {}).get("conversa_outlook_id") or "") if msg_row else ""
+            if ctx_ext and ctx_ext == ext_conv:
+                cand_conv = db.get(IntelligenceConversation, candidate.conversation_id)
+                if cand_conv is not None and cand_conv.archived_at is None:
+                    conv = cand_conv
+                    break
+        del prev_ev
+    if conv is None:
+        title = (conv_title or event.title or "Aviso do PRM Intelligence")[:180]
+        conv = IntelligenceConversation(organization_id=user.organization_id, user_id=user.id, title=title)
+        db.add(conv)
+        db.flush()
+
+    seq = (db.scalar(select(func.max(IntelligenceMessage.seq)).where(IntelligenceMessage.conversation_id == conv.id)) or 0) + 1
+    refs = []
+    if proactive_context.get("email_id"):
+        refs.append({"tipo": "email", "id": str(proactive_context["email_id"]), "nome": str(proactive_context.get("assunto") or proactive_context.get("assunto_original") or "E-mail")[:120]})
+    if proactive_context.get("fornecedor_id") and proactive_context.get("fornecedor_nome"):
+        refs.append({"tipo": "fornecedor", "id": str(proactive_context["fornecedor_id"]), "nome": str(proactive_context["fornecedor_nome"])[:120]})
+    msg = IntelligenceMessage(
+        organization_id=user.organization_id,
+        conversation_id=conv.id,
+        user_id=user.id,
+        seq=seq,
+        role="assistant",
+        text=event.message,
+        data={
+            "proactive_event_id": str(event.id),
+            "category": "proativo",
+            "proactive_context": proactive_context or {},
+            "refs": refs,
+            "usage": usage or {},
+            "cost_usd": cost_usd,
+            "model": model or "",
+        },
+    )
+    db.add(msg)
+    event.conversation_id = conv.id
+    event.source_link = f"/intelligence?conversa={conv.id}"
+    conv.updated_at = _now()
+    db.flush()
+    return conv.id
 
 
 def record_event(
@@ -90,6 +172,9 @@ def record_event(
     source_link: str = "",
     payload: dict | None = None,
     suggested_actions: list | None = None,
+    is_confidential: bool = False,
+    ai_enriched: bool = False,
+    ai_cost_usd: float | None = None,
     now: datetime | None = None,
 ) -> IntelligenceEvent | None:
     if not _events_ready(db):
@@ -135,7 +220,9 @@ def record_event(
         source_link=source_link[:400],
         payload=payload or {},
         suggested_actions=suggested_actions or [],
-        ai_enriched=False,
+        ai_enriched=bool(ai_enriched),
+        is_confidential=bool(is_confidential),
+        ai_cost_usd=ai_cost_usd,
     )
     try:
         with db.begin_nested():
@@ -161,14 +248,18 @@ def run_for_user(db, settings, user, *, now: datetime | None = None, check_outlo
     first_name = (user.name or "").split(" ")[0] or "Olá"
     created = 0
 
-    def emit(**kw):
+    def emit(**kw) -> IntelligenceEvent | None:
         nonlocal created
-        if record_event(db, user, now=now, **kw) is not None:
+        ev = record_event(db, user, now=now, **kw)
+        if ev is not None:
             created += 1
+        return ev
 
     has_activities = inspect(db.connection()).has_table("activities")
     meetings_today_count = 0
+    conflicts_today_count = 0
     overdue_count = 0
+    open_tasks_count = 0
 
     if has_activities:
         # 1. Reunião próxima
@@ -221,6 +312,7 @@ def run_for_user(db, settings, user, *, now: datetime | None = None, check_outlo
                 b_s = _aware(b.due_at)
                 b_e = _aware(b.end_at) or (b_s + timedelta(minutes=60))
                 if a_s < b_e and a_e > b_s:
+                    conflicts_today_count += 1
                     id1, id2 = sorted((str(a.id), str(b.id)))
                     emit(
                         event_type="conflito_agenda",
@@ -246,6 +338,7 @@ def run_for_user(db, settings, user, *, now: datetime | None = None, check_outlo
             Activity.status.not_in(("done", "cancelled")),
         )))
         for act in overdue:
+            open_tasks_count += 1
             is_late = (act.due_date and act.due_date < today) or (act.due_at and _aware(act.due_at) < now)
             if is_late:
                 overdue_count += 1
@@ -368,43 +461,29 @@ def run_for_user(db, settings, user, *, now: datetime | None = None, check_outlo
                         ],
                     )
 
-    # 6. Outlook e Calendário Microsoft (somente se conectado)
+    # 6. Outlook incremental (respostas, férias, anexos, convites, pendências) e Calendário Microsoft
     email_replies_count = 0
+    unanswered_count = 0
     if check_outlook and microsoft.configured(settings) and microsoft.account_for(db, user):
+        from app.services.intelligence import outlook_monitor
         ctx = ToolContext(db, SimpleNamespace(user=user), settings)
-        since_mail = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
-            data = microsoft.graph(ctx, "GET", "/me/messages", params={
-                "$filter": f"receivedDateTime ge {since_mail}",
-                "$orderby": "receivedDateTime desc",
-                "$top": 25,
-                "$select": "id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview,webLink",
-            })
-            emails = [microsoft._message(m) for m in data.get("value", [])]
-            from app.routers.intelligence_automation import supplier_matches
-            matches = supplier_matches(ctx, emails)
-            for m in matches:
-                email_replies_count += 1
-                emit(
-                    event_type="resposta_fornecedor_email",
-                    dedup_key=f"ms_reply:{m['email_id']}",
-                    priority="alta",
-                    title=f"Resposta de {m['fornecedor']}: {m['assunto'] or 'E-mail'}",
-                    message=(
-                        f"{first_name}, você recebeu uma resposta de {m['fornecedor']} sobre “{m['assunto']}”. "
-                        "Posso resumir a resposta, registrar uma interação e preparar o retorno."
-                    ),
-                    source_kind="email",
-                    source_id=m["email_id"],
-                    source_link=m["link"],
-                    payload={"fornecedor_id": m["fornecedor_id"], "email_id": m["email_id"]},
-                    suggested_actions=[
-                        {"label": "Resumir e-mail", "prompt": f"Leia e resuma o e-mail id {m['email_id']} da {m['fornecedor']}, destacando informações comerciais."},
-                        {"label": "Registrar interação", "prompt": f"Leia o e-mail id {m['email_id']} e prepare o registro de interação em {m['fornecedor']} (id {m['fornecedor_id']})."},
-                        {"label": "Preparar resposta", "prompt": f"Leia o e-mail id {m['email_id']} da {m['fornecedor']} e prepare um rascunho de resposta para eu confirmar."},
-                        {"label": "Ver fornecedor", "href": m["link"]},
-                    ],
-                )
+            email_replies_count = outlook_monitor.sync_user_outlook(
+                ctx,
+                user,
+                prefs,
+                emit_event=emit,
+                open_proactive_conversation=ensure_proactive_conversation,
+                now=now,
+            )
+            unanswered_count = outlook_monitor.check_unanswered_threads(
+                db,
+                user,
+                prefs,
+                emit_event=emit,
+                open_proactive_conversation=ensure_proactive_conversation,
+                now=now,
+            )
         except Exception as exc:
             log.info("Proativo Outlook e-mails ignorado para user=%s: %s", user.id, exc)
 
@@ -458,24 +537,75 @@ def run_for_user(db, settings, user, *, now: datetime | None = None, check_outlo
         except Exception as exc:
             log.info("Proativo Outlook calendário ignorado para user=%s: %s", user.id, exc)
 
-    # 7. Resumo matinal se houver pendências reais
-    if prefs.get("digest_enabled", True) and (meetings_today_count or overdue_count or stalled_count or email_replies_count):
-        emit(
+    # 7. Resumo diário personalizado no início do expediente (ou após horário configurado)
+    briefing_hhmm = (prefs.get("daily_briefing_hour") or "08:30")[:5]
+    pending_threads_total = 0
+    if inspect(db.connection()).has_table("intelligence_tracked_threads"):
+        pending_threads_total = db.scalar(select(func.count()).select_from(IntelligenceTrackedThread).where(
+            IntelligenceTrackedThread.user_id == user.id,
+            IntelligenceTrackedThread.has_reply.is_(False),
+            IntelligenceTrackedThread.sent_at <= now - timedelta(days=max(1, int(prefs.get("unanswered_followup_days") or 4))),
+        )) or 0
+    has_anything = (
+        meetings_today_count
+        or conflicts_today_count
+        or overdue_count
+        or open_tasks_count
+        or stalled_count
+        or email_replies_count
+        or unanswered_count
+        or pending_threads_total
+    )
+    if prefs.get("digest_enabled", True) and has_anything and local_now.strftime("%H:%M") >= briefing_hhmm:
+        parts = []
+        if email_replies_count:
+            parts.append(f"• E-mails/respostas recentes detectadas: {email_replies_count}")
+        if pending_threads_total:
+            parts.append(f"• E-mails aguardando retorno: {pending_threads_total}")
+        if meetings_today_count:
+            parts.append(f"• Reuniões hoje: {meetings_today_count}")
+        if conflicts_today_count:
+            parts.append(f"• Conflitos de agenda identificados: {conflicts_today_count}")
+        if open_tasks_count or overdue_count:
+            parts.append(f"• Tarefas no Planner: {open_tasks_count} aberta(s) ({overdue_count} atrasada(s))")
+        if stalled_count:
+            parts.append(f"• Negociações paradas precisando de atenção: {stalled_count}")
+        brief_msg = (
+            f"Bom dia, {first_name}! Aqui está o seu resumo inicial de {today.strftime('%d/%m/%Y')}:\n\n"
+            + "\n".join(parts)
+            + "\n\nPosso detalhar qualquer item, preparar respostas de e-mail ou reorganizar seus horários."
+        )
+        ev_brief = emit(
             event_type="resumo_matinal",
             dedup_key=f"briefing:{today_iso}",
             priority="normal",
-            title=f"Bom dia, {first_name}!",
-            message=(
-                f"Você tem {meetings_today_count} reunião(ões) hoje, {overdue_count} tarefa(s) atrasada(s), "
-                f"{stalled_count} negociação(ões) parada(s) e {email_replies_count} resposta(s) recente(s) de fornecedores."
-            ),
+            title=f"Bom dia, {first_name}! Resumo do dia ({today.strftime('%d/%m')})",
+            message=brief_msg,
             source_kind="resumo",
             source_id=today_iso,
             source_link="/intelligence",
             suggested_actions=[
-                {"label": "Ver minhas prioridades", "prompt": "Resuma minhas reuniões de hoje, tarefas atrasadas e negociações que precisam de atenção."},
+                {"label": "Ver minhas prioridades", "prompt": "Detalhe minhas reuniões de hoje, e-mails aguardando resposta, tarefas atrasadas e negociações paradas."},
             ],
         )
+        if ev_brief is not None:
+            ensure_proactive_conversation(
+                db,
+                user,
+                ev_brief,
+                proactive_context={
+                    "tipo_mensagem": "resumo_diario",
+                    "dia": today_iso,
+                    "reunioes_hoje": meetings_today_count,
+                    "conflitos": conflicts_today_count,
+                    "tarefas_abertas": open_tasks_count,
+                    "tarefas_atrasadas": overdue_count,
+                    "negociacoes_paradas": stalled_count,
+                    "respostas_email": email_replies_count,
+                    "emails_sem_resposta": pending_threads_total,
+                },
+                conv_title=f"Resumo diário · {today.strftime('%d/%m')}",
+            )
 
     db.flush()
     return {"created": created}

@@ -266,11 +266,29 @@ class SnoozeInput(BaseModel):
 
 
 @router.get("/proactive")
-def proactive_list(auth: CurrentAuth, db: DbSession, settings: AppSettings, atualizar: bool = True):
+def proactive_list(auth: CurrentAuth, db: DbSession, settings: AppSettings, atualizar: bool = False):
     if atualizar:
         proactive_service.run_for_user(db, settings, auth.user, check_outlook=True)
         db.commit()
     return {"items": proactive_service.list_active_events(db, auth.user, limit=15)}
+
+
+@router.post("/proactive/{identifier}/open", dependencies=WRITE)
+def proactive_open(identifier: uuid.UUID, auth: CurrentAuth, db: DbSession):
+    from datetime import timezone
+    from sqlalchemy import select
+    from app.models.intelligence import IntelligenceEvent
+    row = db.scalar(select(IntelligenceEvent).where(
+        IntelligenceEvent.id == identifier,
+        IntelligenceEvent.user_id == auth.user.id,
+        IntelligenceEvent.organization_id == auth.user.organization_id,
+    ))
+    if row is None:
+        raise HTTPException(404, "Aviso proativo não encontrado.")
+    if row.read_at is None:
+        row.read_at = datetime.now(timezone.utc)
+    db.commit()
+    return proactive_service.serialize_event(row)
 
 
 @router.post("/proactive/{identifier}/dismiss", dependencies=WRITE)

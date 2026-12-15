@@ -145,6 +145,7 @@ DOMAIN_KEYWORDS = {
     ),
     "planner_tarefas": (
         "tarefa", "planner", "card", "prazo", "atrasad", "vencid", "conclu", "coment", "revis", "pendente", "seguir",
+        "lembr", "lembrete", "retomar",
     ),
     "agenda_reunioes": (
         "reuni", "agend", "marc", "remarc", "cancel", "disponib", "livre", "ocupad", "horario", "calendario",
