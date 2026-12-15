@@ -16,6 +16,7 @@ import hashlib
 import re
 import secrets
 import uuid
+from datetime import timezone
 from html import escape, unescape
 from html.parser import HTMLParser
 from typing import Literal
@@ -744,14 +745,32 @@ def serialize_signature(db, user, sig: IntelligenceEmailSignature, *, with_previ
     return out
 
 
-def list_signatures(db, user, *, with_preview_doc: bool = True) -> list[dict]:
+def _default_signature_ids(db, user, account_email: str = "") -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    acct_email = (account_email or "").strip().casefold()
+    if not acct_email:
+        from app.services.intelligence import microsoft as ms
+        acc = ms.account_for(db, user)
+        acct_email = (acc.account_email if acc else "") or ""
+    sig_new, _ = resolve_signature(db, user, account_email=acct_email, for_reply=False, auto_only=True)
+    sig_rep, _ = resolve_signature(db, user, account_email=acct_email, for_reply=True, auto_only=True)
+    return (sig_new.id if sig_new else None, sig_rep.id if sig_rep else None)
+
+
+def list_signatures(db, user, *, with_preview_doc: bool = True, account_email: str = "") -> list[dict]:
     rows = list(db.scalars(
         select(IntelligenceEmailSignature).where(
             IntelligenceEmailSignature.organization_id == user.organization_id,
             IntelligenceEmailSignature.user_id == user.id,
         ).order_by(IntelligenceEmailSignature.updated_at.desc())
     ))
-    return [serialize_signature(db, user, r, with_preview_doc=with_preview_doc) for r in rows]
+    def_new_id, def_rep_id = _default_signature_ids(db, user, account_email=account_email)
+    items = []
+    for r in rows:
+        item = serialize_signature(db, user, r, with_preview_doc=with_preview_doc)
+        item["padrao_novos"] = r.id == def_new_id
+        item["padrao_respostas"] = r.id == def_rep_id
+        items.append(item)
+    return items
 
 
 def get_signature(db, user, signature_id: uuid.UUID) -> IntelligenceEmailSignature:
@@ -797,18 +816,110 @@ def resolve_signature(
     acct_l = (account_email or "").strip().casefold()
     comp_l = (company_label or "").strip().casefold()
 
-    def rank(sig: IntelligenceEmailSignature) -> tuple[int, int, str]:
+    def _sig_ts(sig: IntelligenceEmailSignature) -> float:
+        dt = sig.updated_at or sig.created_at
+        if dt is None:
+            return 0.0
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+    def rank(sig: IntelligenceEmailSignature) -> tuple[int, int, float, str]:
         s_acct = (sig.account_email or "").strip().casefold()
         s_comp = (sig.company_label or "").strip().casefold()
         acct_score = 2 if (acct_l and s_acct == acct_l) else (1 if not s_acct else -10)
         comp_score = 2 if (comp_l and s_comp == comp_l) else (1 if not s_comp else 0)
-        return (acct_score, comp_score, str(sig.updated_at or ""))
+        return (acct_score, comp_score, _sig_ts(sig), str(sig.id))
 
     valid = [c for c in candidates if rank(c)[0] >= 0]
     if not valid:
         return None, []
     chosen = max(valid, key=rank)
     return chosen, signature_assets(db, user, chosen.id)
+
+
+def _sig_ts_key(sig: IntelligenceEmailSignature) -> tuple[float, str]:
+    dt = sig.updated_at or sig.created_at
+    if dt is None:
+        return (0.0, str(sig.id))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (dt.timestamp(), str(sig.id))
+
+
+def _demote_competing_defaults(
+    db,
+    *,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    winner: IntelligenceEmailSignature,
+    others: list[IntelligenceEmailSignature] | None = None,
+) -> int:
+    """Garante no máximo 1 assinatura padrão automática por conta Microsoft, empresa e tipo de envio."""
+    if not winner.auto_include or (not winner.use_for_new and not winner.use_for_replies):
+        return 0
+    w_acct = (winner.account_email or "").strip().casefold()
+    w_comp = (winner.company_label or "").strip().casefold()
+    candidates = others if others is not None else list(db.scalars(
+        select(IntelligenceEmailSignature).where(
+            IntelligenceEmailSignature.organization_id == organization_id,
+            IntelligenceEmailSignature.user_id == user_id,
+            IntelligenceEmailSignature.id != winner.id,
+            IntelligenceEmailSignature.auto_include.is_(True),
+        )
+    ))
+    demoted = 0
+    for other in candidates:
+        if other.id == winner.id or not other.auto_include:
+            continue
+        o_acct = (other.account_email or "").strip().casefold()
+        o_comp = (other.company_label or "").strip().casefold()
+        if o_acct != w_acct:
+            continue
+        if w_comp and o_comp and w_comp != o_comp:
+            continue  # empresas distintas explícitas podem coexistir na mesma conta
+        changed = False
+        if winner.use_for_new and other.use_for_new:
+            other.use_for_new = False
+            changed = True
+        if winner.use_for_replies and other.use_for_replies:
+            other.use_for_replies = False
+            changed = True
+        if not other.use_for_new and not other.use_for_replies and other.auto_include:
+            other.auto_include = False
+            changed = True
+        if changed:
+            demoted += 1
+    return demoted
+
+
+def deduplicate_active_signatures(db, user=None) -> int:
+    """Normaliza assinaturas legadas ativas mantendo apenas a mais recente como padrão por conta/tipo."""
+    stmt = select(IntelligenceEmailSignature).where(IntelligenceEmailSignature.auto_include.is_(True))
+    if user is not None:
+        stmt = stmt.where(
+            IntelligenceEmailSignature.organization_id == user.organization_id,
+            IntelligenceEmailSignature.user_id == user.id,
+        )
+    rows = list(db.scalars(stmt))
+    by_user: dict[tuple[uuid.UUID, uuid.UUID], list[IntelligenceEmailSignature]] = {}
+    for r in rows:
+        by_user.setdefault((r.organization_id, r.user_id), []).append(r)
+    total_demoted = 0
+    for (org_id, uid), group in by_user.items():
+        ordered = sorted(group, key=_sig_ts_key, reverse=True)
+        for idx, winner in enumerate(ordered):
+            if winner.auto_include:
+                total_demoted += _demote_competing_defaults(
+                    db,
+                    organization_id=org_id,
+                    user_id=uid,
+                    winner=winner,
+                    others=ordered[idx + 1:],
+                )
+    if total_demoted:
+        db.flush()
+    return total_demoted
 
 
 def _validate_asset_inputs(assets: list[dict] | None) -> list[dict]:
@@ -916,6 +1027,7 @@ def save_signature(
                 signature_id=row.id,
                 **a,
             ))
+    _demote_competing_defaults(db, organization_id=user.organization_id, user_id=user.id, winner=row)
     db.commit()
     db.refresh(row)
     res = serialize_signature(db, user, row)
@@ -969,6 +1081,7 @@ def update_signature_settings(
         row.use_for_replies = bool(use_for_replies)
     if auto_include is not None:
         row.auto_include = bool(auto_include)
+    _demote_competing_defaults(db, organization_id=user.organization_id, user_id=user.id, winner=row)
     db.commit()
     db.refresh(row)
     return serialize_signature(db, user, row)
@@ -1340,12 +1453,17 @@ def _extract_sig_tool(ctx, args: ExtractSigArgs):
 
 
 def _list_sigs_tool(ctx, _args: ListSignaturesArgs):
-    return {"assinaturas": [serialize_signature(ctx.db, ctx.user, r, with_preview_doc=False) for r in ctx.db.scalars(
-        select(IntelligenceEmailSignature).where(
-            IntelligenceEmailSignature.organization_id == ctx.user.organization_id,
-            IntelligenceEmailSignature.user_id == ctx.user.id,
-        ).order_by(IntelligenceEmailSignature.updated_at.desc())
-    )]}
+    from app.services.intelligence import microsoft as ms
+    acc = ms.account_for(ctx.db, ctx.user)
+    acct_email = (acc.account_email if acc else "") or ""
+    items = list_signatures(ctx.db, ctx.user, with_preview_doc=False, account_email=acct_email)
+    def_new = next((i["id"] for i in items if i.get("padrao_novos")), None)
+    def_rep = next((i["id"] for i in items if i.get("padrao_respostas")), None)
+    return {
+        "conta_conectada": acct_email or None,
+        "padrao_ativo": {"novos_emails_id": def_new, "respostas_id": def_rep},
+        "assinaturas": items,
+    }
 
 
 def _resolve_save_payload(ctx, args: SaveSignatureArgs) -> dict:

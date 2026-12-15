@@ -46,6 +46,11 @@ class FakeSession:
     def add_tool_results(self, results):
         self.log["results"].append(results)
 
+    def add_tools(self, specs):
+        added = [s.name for s in specs]
+        self.log.setdefault("loaded_tools", []).extend(added)
+        return added
+
 
 class FakeProvider:
     name, model = "fake", "fake-model"

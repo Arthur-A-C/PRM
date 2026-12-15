@@ -25,7 +25,8 @@ from sqlalchemy import inspect, select
 from app.models import User
 from app.models.intelligence import IntelligenceScheduleHold, IntelligenceUserPreference
 from app.models.meetings import Activity
-from app.services.intelligence import microsoft
+from app.services.intelligence import dates as intel_dates, microsoft
+from app.services.intelligence.dates import format_date_pt as scheduling_format_date, weekday_pt as scheduling_weekday
 from app.services.intelligence.tools import Args, Tool, ToolContext, ToolError, ZONE
 
 HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -488,6 +489,8 @@ def find_common_slots(
             if res["disponivel_para_todos"]:
                 slots.append({
                     "dia": day.isoformat(),
+                    "dia_semana": scheduling_weekday(day),
+                    "data_formatada": scheduling_format_date(day),
                     "inicio": cur.strftime("%H:%M"),
                     "fim": (cur + timedelta(minutes=duration_minutes)).strftime("%H:%M"),
                     "avisos": [w["detalhe"] for w in res["avisos"]],
@@ -497,7 +500,8 @@ def find_common_slots(
             cur += timedelta(minutes=30)
         day += timedelta(days=1)
 
-    return {"horarios_sugeridos": slots, "agendas_nao_verificadas": unverified_once}
+    tz_name = get_or_default_preferences(db, requester).get("timezone") or "America/Sao_Paulo"
+    return {"fuso_horario": tz_name, "horarios_sugeridos": slots, "agendas_nao_verificadas": unverified_once}
 
 
 # ------------------------------------------------------------------------------------------------ concorrência (holds)
@@ -639,7 +643,8 @@ class VerifyAvailabilityArgs(Args):
 
 
 def verify_availability_tool(ctx, args: VerifyAvailabilityArgs):
-    start_dt = datetime.combine(args.dia, args.inicio, ZONE)
+    tz = intel_dates.user_zone(ctx.db, ctx.user)
+    start_dt = datetime.combine(args.dia, args.inicio, tz)
     end_dt = start_dt + timedelta(minutes=args.duracao_minutos)
     res = check_availability(
         ctx.db, ctx.settings, ctx.user,
@@ -648,6 +653,10 @@ def verify_availability_tool(ctx, args: VerifyAvailabilityArgs):
         start_dt=start_dt, end_dt=end_dt, room_name=args.sala,
         is_supplier_meeting=args.reuniao_fornecedor,
     )
+    res["dia"] = args.dia.isoformat()
+    res["dia_semana"] = scheduling_weekday(args.dia)
+    res["data_formatada"] = scheduling_format_date(args.dia)
+    res["fuso_horario"] = intel_dates.user_timezone_name(ctx.db, ctx.user)
     if not res["disponivel_para_todos"]:
         sug = find_common_slots(
             ctx.db, ctx.settings, ctx.user,

@@ -400,7 +400,7 @@ def test_executive_scheduling_all_conflict_and_privacy_scenarios(world, monkeypa
                      TurnResult("Confirme.", [], "end_turn"))
     c_down = actions_of(ev_down)[0]
     down_res = w.client.post(f"/api/v1/intelligence/actions/{c_down['id']}/confirm", headers=H).json()
-    assert down_res["status"] == "confirmada" and down_res["result"]["outlook_sincronizado"] is False
+    assert down_res["status"] == "executada_parcialmente" and down_res["result"]["outlook_sincronizado"] is False
 
     # (14) Rota normal do Planner barra conflito (409) no horário 14:00 ocupado (a menos que allow_conflict=True)
     app = FastAPI(); app.include_router(planner_routes.router)

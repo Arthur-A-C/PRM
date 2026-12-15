@@ -23,19 +23,87 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from typing import Literal
+
+from pydantic import Field
 from sqlalchemy import func, select
 
 from app.models.intelligence import IntelligenceAction, IntelligenceConversation, IntelligenceMessage
-from app.services.intelligence import capabilities, files as file_store, memory as memory_store, providers, scheduling, usage as usage_service
-from app.services.intelligence.tools import ToolContext, ToolError, ZONE, registry
+from app.services.intelligence import capabilities, dates as intel_dates, files as file_store, memory as memory_store, providers, scheduling, usage as usage_service
+from app.services.intelligence.tools import Args, Tool, ToolContext, ToolError, ZONE
 
 log = logging.getLogger("prm.intelligence")
 
-WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
-PENDING, EXECUTING, EXECUTED, CONFIRMED, REJECTED, FAILED, EXPIRED = (
-    "aguardando_confirmacao", "executando", "executada", "confirmada", "recusada", "falhou", "expirada")
-STATUS_LABELS = {PENDING: "aguardando confirmação", EXECUTING: "em execução", EXECUTED: "executada", CONFIRMED: "confirmada e executada",
-                 REJECTED: "cancelada pelo funcionário", FAILED: "não executada (erro)", EXPIRED: "expirada sem confirmação"}
+WEEKDAYS = intel_dates.WEEKDAYS_PT
+PREPARED, PENDING, EXECUTING, EXECUTED, CONFIRMED, PARTIAL, REJECTED, FAILED, EXPIRED = (
+    "preparada", "aguardando_confirmacao", "executando", "executada", "confirmada",
+    "executada_parcialmente", "recusada", "falhou", "expirada")
+STATUS_LABELS = {
+    PREPARED: "ação preparada",
+    PENDING: "aguardando confirmação",
+    EXECUTING: "em execução",
+    EXECUTED: "executada com sucesso",
+    CONFIRMED: "confirmada e executada",
+    PARTIAL: "executada parcialmente",
+    REJECTED: "cancelada pelo funcionário",
+    FAILED: "falhou",
+    EXPIRED: "expirada sem confirmação",
+}
+
+TOOL_SERVICES = {
+    "outlook_listar_emails": "Outlook (e-mail)",
+    "outlook_ler_email": "Outlook (e-mail)",
+    "outlook_ler_conversa": "Outlook (e-mail)",
+    "outlook_enviar_email": "Outlook (e-mail)",
+    "outlook_responder_email": "Outlook (e-mail)",
+    "outlook_encaminhar_email": "Outlook (e-mail)",
+    "outlook_listar_enviados": "Outlook (assinatura)",
+    "outlook_extrair_assinatura": "Outlook (assinatura)",
+    "outlook_verificar_atualizacao_assinatura": "Outlook (assinatura)",
+    "outlook_consultar_assinaturas": "PRM / Outlook (assinatura)",
+    "outlook_salvar_assinatura": "PRM / Outlook (assinatura)",
+    "outlook_gerenciar_assinatura": "PRM / Outlook (assinatura)",
+    "contatos_listar": "Outlook (contatos)",
+    "contatos_criar": "Outlook (contatos)",
+    "calendario_listar": "Outlook (calendário)",
+    "calendario_disponibilidade": "Outlook (calendário)",
+    "calendario_criar": "Outlook (calendário)",
+    "calendario_atualizar": "Outlook (calendário)",
+    "microsoft_status_conexao": "Microsoft 365 (conexão)",
+    "agendar_reuniao": "Planner + Outlook / Teams",
+    "remarcar_ou_cancelar_reuniao": "Planner + Outlook / Teams",
+    "sincronizar_calendario": "Planner + Outlook",
+    "verificar_disponibilidade": "Agenda (PRM + Outlook)",
+    "sugerir_horarios_reuniao": "Agenda (PRM + Outlook)",
+    "calcular_data_horario": "Calendário / Backend PRM",
+    "consultar_historico_acoes": "Auditoria / Backend PRM",
+    "carregar_ferramentas": "Registro de Capacidades PRM",
+}
+
+
+def _service_of(tool_name: str) -> str:
+    if tool_name in TOOL_SERVICES:
+        return TOOL_SERVICES[tool_name]
+    if tool_name.startswith(("buscar_fornecedores", "consultar_fornecedor", "consultar_interacoes", "alterar_score", "registrar_interacao", "cadastrar_fornecedor", "editar_fornecedor", "atualizar_ficha", "gerenciar_contato_fornecedor", "gerenciar_tarefa_fornecedor", "atualizar_etapa", "avaliar_ou_aprovar", "arquivar_ou_restaurar", "organizar_documento", "vincular_tarefa_planner", "detectar_duplicatas")):
+        return "Fornecedores / PRM"
+    if tool_name.startswith(("criar_tarefa", "atualizar_tarefa", "concluir_tarefa", "consultar_tarefas", "comentar_tarefa", "revisar_card", "consultar_reunioes")):
+        return "Planner / PRM"
+    if "memoria" in tool_name:
+        return "Memória individual / PRM"
+    return "PRM Intelligence"
+
+
+def _exec_meta(action_id, tool_name: str, status: str, summary: str, tz_name: str = "America/Sao_Paulo") -> dict:
+    tz = intel_dates.ZoneInfo(tz_name) if tz_name else ZONE
+    return {
+        "acao_id": str(action_id),
+        "ferramenta": tool_name,
+        "servico": _service_of(tool_name),
+        "status": status,
+        "status_rotulo": STATUS_LABELS.get(status, status),
+        "registrado_em": _now().astimezone(tz).isoformat(),
+        "resumo": (summary or "")[:300],
+    }
 
 SYSTEM_PROMPT = """Você é o PRM Intelligence, o assistente interno do PRM (sistema de produtos, fornecedores e relacionamento do grupo Portwell, Choice e SAG). Você conversa em português do Brasil com funcionários já autenticados e opera o PRM por meio das ferramentas disponíveis, sempre com as permissões do funcionário que está falando com você.
 
@@ -46,9 +114,10 @@ Como trabalhar:
 - Consulte antes de alterar quando precisar de um dado (id, situação atual, prazo) e use os resultados das ferramentas para decidir o próximo passo.
 - Continuidade: referências como "dela", "desse fornecedor", "essa tarefa", "o primeiro da lista" apontam para registros citados antes na conversa. As respostas anteriores trazem a linha "[Registros citados nesta resposta: ...]" com nomes e ids; use esses ids. Se a referência for ambígua, pergunte.
 - Só diga que algo foi feito quando o resultado da ferramenta tiver "status": "executada". Quando o resultado for "aguardando_confirmacao", explique que a ação aparece num cartão e só acontece quando o funcionário clicar em Confirmar. Quando houver erro, explique o motivo com as palavras do resultado.
-- Datas: use a data de hoje informada no contexto. "Segunda-feira" sem outra indicação é a próxima segunda-feira depois de hoje. Se a data ou o prazo de uma tarefa não estiver claro, pergunte.
+- Datas e horários: nunca calcule dias da semana, datas futuras ("próxima segunda", "semana que vem") ou conversões de fuso de cabeça. Use o Calendário de referência fornecido no contexto ou chame calcular_data_horario.
 - Use somente os campos, scores, etapas e tipos que as ferramentas aceitam. Não prometa funções que não existem.
-- E-mail (Outlook), calendário e contatos só funcionam quando aparecem ferramentas com esses nomes (o funcionário conectou a conta Microsoft no topo do PRM Intelligence). Sem elas, diga que é preciso conectar a conta Microsoft. WhatsApp e automações recorrentes pelo chat ainda não estão disponíveis.
+- Descoberta de capacidades e conta Microsoft: você conhece suas capacidades autorizadas pelo resumo no contexto e pode consultar o status real da conexão Microsoft a qualquer momento com microsoft_status_conexao. Se uma ferramenta autorizada não estiver na lista carregada inicialmente neste turno (ex.: contatos, calendário, assinaturas, e-mails, fornecedores, produtos), chame carregar_ferramentas antes de responder — NUNCA afirme que não tem acesso a uma funcionalidade ou que falta conexão sem conferir microsoft_status_conexao ou carregar_ferramentas. WhatsApp e automações recorrentes pelo chat ainda não estão configurados no chat.
+- Consistência com o histórico oficial do PRM: as ações gravadas no histórico da conversa e em consultar_historico_acoes são a fonte oficial do backend. NUNCA negue, contradiga, desminta ou diga que não foi feita uma operação que o backend registrou como "confirmada e executada", "executada com sucesso" ou "executada parcialmente". Se tiver dúvida sobre o que já foi executado nesta conversa, chame consultar_historico_acoes.
 - Antes de enviar ou responder e-mails, criar compromissos ou cadastrar contatos, mostre o texto final; a ação sempre passa por confirmação no cartão.
 - Assinaturas de e-mail: o PRM anexa automaticamente a assinatura configurada pelo funcionário (HTML original, tabelas e logotipos inline) ao enviar, responder, responder a todos ou encaminhar e-mails. NÃO escreva nem recrie a assinatura do funcionário no campo corpo ao chamar outlook_enviar_email, outlook_responder_email ou outlook_encaminhar_email. Para importar ou verificar atualizações de assinatura nos Itens Enviados, use outlook_listar_enviados, outlook_extrair_assinatura ou outlook_verificar_atualizacao_assinatura e salve com outlook_salvar_assinatura (que exibe a prévia visual e pede confirmação). Nunca altere ou reformule a assinatura sem pedido explícito do funcionário.
 - Arquivos enviados pelo funcionário (imagens, PDFs, planilhas, documentos, HTML, XML, JSON, RTF e pacotes ZIP) aparecem na mensagem dele. Analise-os com cuidado; para reler um arquivo ou abrir um arquivo específico dentro de um ZIP, use ler_anexo com o id indicado em "[Anexos enviados: ...]" (e caminho_interno quando for um item de ZIP). Se o ZIP for uma assinatura de e-mail do Outlook, chame diretamente outlook_salvar_assinatura(arquivo_id=...) sem reescrever o HTML.
@@ -121,9 +190,12 @@ def archive_conversation(db, user, identifier):
 
 
 def serialize_action(action):
-    return {"id": str(action.id), "tool": action.tool, "risk": action.risk, "status": action.status,
+    return {"id": str(action.id), "tool": action.tool, "servico": _service_of(action.tool),
+            "risk": action.risk, "status": action.status,
             "status_label": STATUS_LABELS.get(action.status, action.status), "summary": action.summary,
             "result": action.result or {}, "error": action.error or "",
+            "created_at": _aware(action.created_at).isoformat() if action.created_at else None,
+            "decided_at": _aware(action.decided_at).isoformat() if action.decided_at else None,
             "expires_at": _aware(action.expires_at).isoformat() if action.expires_at else None}
 
 
@@ -159,16 +231,132 @@ def requests_today(db, user):
 
 # ------------------------------------------------------------------------------------------------ contexto
 
-def employee_context(db, user):
-    """Dados do funcionário enviados ao modelo a cada pergunta (curtos; nada de credenciais)."""
+def _safe_action_outcome(result: dict | None) -> dict:
+    if not isinstance(result, dict):
+        return {}
+    keep = ("id", "meeting_id", "activity_id", "assinatura_id", "nome", "assunto", "titulo", "enviado", "encaminhado_para",
+            "cancelado", "situacao", "outlook_sincronizado", "dia", "dia_semana", "inicio", "conta_email", "parcial", "observacao", "link")
+    out = {k: result[k] for k in keep if result.get(k) not in (None, "", [])}
+    return out
+
+
+class ActionHistoryArgs(Args):
+    escopo: Literal["conversa", "recentes"] = Field(default="conversa", description="'conversa' para ações desta conversa; 'recentes' para últimas ações do funcionário.")
+    incluir_leituras: bool = Field(default=False, description="Se true, inclui também consultas de leitura.")
+    limite: int = Field(default=20, ge=1, le=50)
+
+
+def action_history_tool() -> Tool:
+    def run(ctx: ToolContext, args: ActionHistoryArgs) -> dict:
+        tz = intel_dates.user_zone(ctx.db, ctx.user)
+        stmt = select(IntelligenceAction).where(
+            IntelligenceAction.organization_id == ctx.user.organization_id,
+            IntelligenceAction.user_id == ctx.user.id,
+        )
+        if args.escopo == "conversa" and ctx.conversation_id is not None:
+            stmt = stmt.where(IntelligenceAction.conversation_id == ctx.conversation_id)
+        if not args.incluir_leituras:
+            stmt = stmt.where(IntelligenceAction.risk != "read")
+        rows = list(ctx.db.scalars(stmt.order_by(IntelligenceAction.created_at.desc()).limit(args.limite)))
+        items = []
+        for a in reversed(rows):
+            res = a.result or {}
+            created_local = _aware(a.created_at).astimezone(tz) if a.created_at else None
+            decided_local = _aware(a.decided_at).astimezone(tz) if a.decided_at else None
+            items.append({
+                "acao_id": str(a.id),
+                "ferramenta": a.tool,
+                "servico": (res.get("_execucao") or {}).get("servico") or _service_of(a.tool),
+                "tipo": a.risk,
+                "status": a.status,
+                "status_rotulo": STATUS_LABELS.get(a.status, a.status),
+                "criada_em": created_local.isoformat() if created_local else None,
+                "executada_em": decided_local.isoformat() if decided_local else None,
+                "resumo": a.summary,
+                "resultado": _safe_action_outcome(res),
+                "erro": a.error or "",
+            })
+        return {
+            "escopo": args.escopo,
+            "total": len(items),
+            "acoes": items,
+            "observacao": "Registro oficial persistido pelo backend do PRM. Nunca negue ações com status confirmada/executada.",
+        }
+
+    return Tool(
+        "consultar_historico_acoes",
+        "Consulta o registro oficial no banco de dados das ações preparadas, pendentes, confirmadas, executadas, parciais, canceladas ou com erro nesta conversa ou recentemente.",
+        ActionHistoryArgs,
+        "read",
+        run,
+        "Consultando histórico de ações",
+    )
+
+
+def conversation_actions_context(db, user, conversation_id, *, tz=None, limit: int = 12) -> str:
+    """Resumo factual das operações desta conversa gravadas pelo backend (fonte de verdade para o modelo)."""
+    if db is None or user is None or conversation_id is None:
+        return ""
+    tz = tz or intel_dates.user_zone(db, user)
+    rows = list(db.scalars(
+        select(IntelligenceAction).where(
+            IntelligenceAction.conversation_id == conversation_id,
+            IntelligenceAction.user_id == user.id,
+            IntelligenceAction.organization_id == user.organization_id,
+            IntelligenceAction.risk != "read",
+        ).order_by(IntelligenceAction.created_at.desc()).limit(limit)
+    ))
+    if not rows:
+        return ""
+    lines = ["Ações oficiais registradas pelo backend nesta conversa (fonte de verdade; nunca contradiga):"]
+    for a in reversed(rows):
+        res = a.result or {}
+        ts = _aware(a.decided_at or a.created_at)
+        hhmm = ts.astimezone(tz).strftime("%d/%m %H:%M") if ts else ""
+        label = STATUS_LABELS.get(a.status, a.status)
+        svc = (res.get("_execucao") or {}).get("servico") or _service_of(a.tool)
+        outcome = _safe_action_outcome(res)
+        extra_parts = []
+        for k in ("meeting_id", "id", "assinatura_id", "situacao", "dia", "inicio"):
+            if k in outcome and outcome[k] is not None:
+                extra_parts.append(f"{k}={outcome[k]}")
+        if a.error:
+            extra_parts.append(f"erro={a.error[:120]}")
+        extra = (" [" + ", ".join(extra_parts) + "]") if extra_parts else ""
+        lines.append(f"- {hhmm} | {a.tool} ({svc}) -> {label} | {a.summary[:120]}{extra}")
+    return "\n".join(lines)
+
+
+def employee_context(db, user, *, settings=None, conversation_id=None, available_tools=None):
+    """Dados factuais enviados ao modelo a cada pergunta (curtos; nada de credenciais)."""
     from app.models import Organization
     from app.services.access import MANAGERS
-    now = datetime.now(ZONE)
+    from app.services.intelligence import microsoft as ms
+    tz_name = intel_dates.user_timezone_name(db, user)
+    tz = intel_dates.user_zone(db, user)
+    now = datetime.now(tz)
     organization = db.get(Organization, user.organization_id)
-    lines = [f"Funcionário: {user.name} (id {user.id})", f"Cargo no PRM: {user.role}"
-             + (" — pode consultar a equipe toda" if user.role in MANAGERS else " — acesso aos próprios registros"),
-             f"Organização: {organization.name if organization else '—'}",
-             f"Hoje: {WEEKDAYS[now.weekday()]}, {now.strftime('%d/%m/%Y')} ({now.strftime('%H:%M')}, horário de Brasília)"]
+    lines = [
+        f"Funcionário: {user.name} (id {user.id})",
+        f"Cargo no PRM: {user.role}" + (" — pode consultar a equipe toda" if user.role in MANAGERS else " — acesso aos próprios registros"),
+        f"Organização: {organization.name if organization else '—'}",
+        f"Hoje: {WEEKDAYS[now.weekday()]}, {now.strftime('%d/%m/%Y')} ({now.strftime('%H:%M')}, fuso {tz_name})",
+        intel_dates.calendar_reference_line(now, days=14),
+    ]
+    if settings is not None:
+        ms_info = ms.connection_summary(db, settings, user)
+        if not ms_info["configurada_no_servidor"]:
+            lines.append("Microsoft 365: não configurado no servidor.")
+        elif ms_info["conectada"]:
+            avail_list = [k for k, v in ms_info["integracoes_disponiveis"].items() if v]
+            lines.append(
+                f"Microsoft 365 conectado: {ms_info['email']} (tipo {ms_info['tipo_conta']}, nome “{ms_info['nome_conta'] or user.name}”; "
+                f"integrações liberadas: {', '.join(avail_list) or 'nenhuma'}"
+                + (f"; pendente renovar: {', '.join(ms_info['permissoes_pendentes'])}" if ms_info["permissoes_pendentes"] else "")
+                + ")"
+            )
+        else:
+            lines.append("Microsoft 365: desconectado (o funcionário pode conectar no botão do topo do PRM Intelligence).")
     try:
         from app.models.suppliers import Supplier
         mine = db.scalar(select(func.count()).select_from(Supplier).where(Supplier.organization_id == user.organization_id,
@@ -177,6 +365,12 @@ def employee_context(db, user):
         lines.append(f"Fornecedores sob responsabilidade dele(a): {mine}")
     except Exception:  # instalação sem o módulo de fornecedores
         db.rollback()
+    if available_tools:
+        lines.append(capabilities.capability_summary_for_context(SimpleNamespace(user=user, db=db, settings=settings), available_tools))
+    if conversation_id is not None:
+        ledger = conversation_actions_context(db, user, conversation_id, tz=tz)
+        if ledger:
+            lines.append(ledger)
     return "\n".join(lines)
 
 
@@ -206,6 +400,10 @@ def extract_refs(result, limit=12):
                 add("produto", value["id"], value["nome"])
             if value.get("id") and value.get("assunto") and ("conversa_id" in value or "inicio" in value):
                 add("email" if "conversa_id" in value else "compromisso", value["id"], value["assunto"])
+            if value.get("meeting_id") and value.get("titulo"):
+                add("reuniao", value["meeting_id"], value["titulo"])
+            if value.get("id") and value.get("nome") and ("usar_novos" in value or "conta_email" in value):
+                add("assinatura", value["id"], value["nome"])
             for item in value.values():
                 walk(item)
         elif isinstance(value, list):
@@ -339,12 +537,15 @@ class Turn:
                 db.commit()
                 return self.emit("error", message=str(exc), message_id=str(answer.id))
             history = history_for_model(db, conversation, settings, exclude_id=question.id)
-            tools = capabilities.select_tools_for_turn(
+            loaded_tools = capabilities.select_tools_for_turn(
                 ctx, available_tools, text, history,
                 has_attachments=bool(attached),
-                max_tools=getattr(settings, "intelligence_max_selected_tools", 24),
+                max_tools=getattr(settings, "intelligence_max_selected_tools", 28),
             )
-            current = [{"type": "text", "text": "Contexto do funcionário (fornecido pelo PRM):\n" + employee_context(db, user)}]
+            ctx_block = employee_context(
+                db, user, settings=settings, conversation_id=conversation.id, available_tools=available_tools
+            )
+            current = [{"type": "text", "text": "Contexto do funcionário (fornecido pelo PRM):\n" + ctx_block}]
             relevant_memory = memory_store.format_for_prompt(memory_store.retrieve_relevant(db, settings, user, text))
             if relevant_memory:
                 current.append({"type": "text", "text": relevant_memory})
@@ -356,7 +557,7 @@ class Turn:
                 text_for_model = text
             current.append({"type": "text", "text": text_for_model})
             session = provider.open_session(SYSTEM_PROMPT, history + [{"role": "user", "content": current}],
-                                            [providers.ToolSpec(t.name, t.description, t.schema()) for t in tools.values()])
+                                            [providers.ToolSpec(t.name, t.description, t.schema()) for t in loaded_tools.values()])
             texts, action_ids, usage, calls, error, model, stop, cost, refs, used_tools = [], [], {}, 0, None, "", "", 0.0, [], []
             try:
                 for _round in range(settings.intelligence_max_tool_rounds):
@@ -381,7 +582,10 @@ class Turn:
                         if calls > settings.intelligence_max_tool_calls:
                             results.append((call.id, {"status": "erro", "erro": "Limite de ações por pergunta atingido; peça o restante em outra mensagem."}, True))
                             continue
-                        payload, is_error, action = self._call(ctx, conversation, available_tools, call)
+                        if call.name == "carregar_ferramentas":
+                            payload, is_error, action = self._load_tools(ctx, conversation, available_tools, loaded_tools, session, call)
+                        else:
+                            payload, is_error, action = self._call(ctx, conversation, available_tools, call)
                         used_tools.append(call.name)
                         if action is not None:
                             action_ids.append(str(action.id))
@@ -429,10 +633,43 @@ class Turn:
                                     params=params if isinstance(params, dict) else {"bruto": str(params)[:2000]},
                                     params_hash=_hash(tool.name if tool else "?", params), summary=summary[:2000],
                                     result=result or {}, error=error[:2000], expires_at=expires,
-                                    decided_at=_now() if status in (EXECUTED, FAILED) else None)
+                                    decided_at=_now() if status in (EXECUTED, PARTIAL, FAILED) else None)
         db.add(action)
         db.commit()
         return action
+
+    def _load_tools(self, ctx, conversation, available_tools, loaded_tools, session, call):
+        tool = available_tools.get("carregar_ferramentas")
+        try:
+            args = capabilities.LoadToolsArgs.model_validate(call.input or {})
+        except Exception as exc:
+            return {"status": "erro", "erro": f"Parâmetros inválidos em carregar_ferramentas: {exc}"}, True, None
+        self.emit("status", label=tool.status if tool else "Carregando ferramentas autorizadas")
+        found = capabilities.discover_tools(
+            ctx,
+            available_tools,
+            dominios=args.dominios,
+            busca=args.busca,
+            already_loaded=set(loaded_tools),
+        )
+        new_specs = []
+        loaded_summary = []
+        for t in found["novas"]:
+            loaded_tools[t.name] = t
+            new_specs.append(providers.ToolSpec(t.name, t.description, t.schema()))
+            loaded_summary.append({"nome": t.name, "descricao": t.description[:140]})
+        if new_specs and hasattr(session, "add_tools"):
+            session.add_tools(new_specs)
+        payload = {
+            "status": EXECUTED,
+            "carregadas_agora": [t.name for t in found["novas"]],
+            "detalhes": loaded_summary,
+            "ja_estavam_no_turno": found["ja_carregadas"],
+            "dominios_nao_reconhecidos": found["nao_reconhecidos"],
+            "instrucao": "As ferramentas carregadas já estão disponíveis para você chamar imediatamente na próxima etapa deste turno.",
+        }
+        action = self._record(ctx.db, conversation, ctx.user, tool, args.model_dump(mode="json"), EXECUTED, summary="Ferramentas carregadas", result={"itens": len(found["novas"])})
+        return payload, False, action
 
     def _call(self, ctx, conversation, tools, call):
         """Executa (ou prepara para confirmação) uma chamada. Devolve (resultado para a IA, é_erro, ação gravada)."""
@@ -502,10 +739,18 @@ class Turn:
             action = self._record(db, conversation, user, tool, params, FAILED, error="Erro interno ao executar a ferramenta.")
             return {"status": "erro", "erro": "Erro interno do PRM ao executar esta ação; nada foi confirmado."}, True, action
         audit = result if tool.risk != "read" else {"itens": _size(result)}
-        action = self._record(db, conversation, user, tool, params, EXECUTED, summary=tool.status, result=audit)
+        final_status = PARTIAL if (tool.risk != "read" and isinstance(result, dict) and result.get("parcial")) else EXECUTED
+        if isinstance(audit, dict) and tool.risk != "read":
+            audit = dict(audit)
+        action = self._record(db, conversation, user, tool, params, final_status, summary=tool.status, result=audit)
+        if tool.risk != "read" and isinstance(action.result, dict):
+            res_copy = dict(action.result)
+            res_copy["_execucao"] = _exec_meta(action.id, tool.name, final_status, tool.status, intel_dates.user_timezone_name(db, user))
+            action.result = res_copy
+            db.commit()
         if tool.risk not in ("read", "memory"):
             self.emit("action", action=serialize_action(action))
-        return {"status": EXECUTED, **result}, False, action
+        return {"status": final_status, "acao_id": str(action.id), "servico": _service_of(tool.name), **result}, False, action
 
 
 def _turn_category(attached, used_tools: list[str]) -> str:
@@ -572,7 +817,8 @@ def decide(db, user, settings, action_id, approve):
         db.rollback()
         log.exception("PRM Intelligence: confirmação da ação %s falhou", identifier)
         return _finish(db, user, conversation, identifier, FAILED, error="Erro interno ao executar a ação.")
-    return _finish(db, user, conversation, identifier, CONFIRMED, result=result)
+    status = PARTIAL if (isinstance(result, dict) and result.get("parcial")) else CONFIRMED
+    return _finish(db, user, conversation, identifier, status, result=result)
 
 
 def _finish(db, user, conversation, identifier, status, result=None, error=""):
@@ -581,11 +827,18 @@ def _finish(db, user, conversation, identifier, status, result=None, error=""):
     existing_preview = (action.result or {}).get("preview")
     if existing_preview and "preview" not in final_result:
         final_result["preview"] = existing_preview
+    tz_name = intel_dates.user_timezone_name(db, user)
+    final_result["_execucao"] = _exec_meta(action.id, action.tool, status, action.summary, tz_name)
     action.status, action.result, action.error, action.decided_at = status, final_result, error, _now()
-    scheduling.finish_hold(db, action.id, "confirmed" if status == CONFIRMED else "released")
+    scheduling.finish_hold(db, action.id, "confirmed" if status in (CONFIRMED, PARTIAL) else "released")
     conversation = db.get(IntelligenceConversation, action.conversation_id)
-    text = (f"Ação confirmada pelo funcionário e executada no PRM: {action.summary}" if status == CONFIRMED
-            else f"Ação confirmada pelo funcionário, mas o PRM recusou: {action.summary}. Motivo: {error}")
+    if status == CONFIRMED:
+        text = f"Ação confirmada pelo funcionário e executada no PRM: {action.summary}"
+    elif status == PARTIAL:
+        obs = str(final_result.get("observacao") or "").strip()
+        text = f"Ação confirmada pelo funcionário e executada parcialmente no PRM: {action.summary}" + (f" ({obs})" if obs else "")
+    else:
+        text = f"Ação confirmada pelo funcionário, mas o PRM recusou: {action.summary}. Motivo: {error}"
     _append(db, conversation, user, "event", text, {"actions": [str(action.id)], "tool": action.tool, "status": status})
     db.commit()
     return serialize_action(action)

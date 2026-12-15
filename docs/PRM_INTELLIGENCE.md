@@ -289,6 +289,19 @@ Permissões delegadas configuradas no app **`PRM Intelligence - DEV`**:
   - Na reconexão (`finish`), `_sync_signatures_on_connect` revincula `account_id` apenas das assinaturas com `account_email` igual ao novo e-mail conectado, evitando que a assinatura da conta pessoal seja aplicada à conta corporativa.
 - **Resiliência na API e UI (`routers/intelligence.py`, `intelligence.js`, `base.html`, `shell.html`):** tratamento explícito de `SQLAlchemyError`/erros inesperados no endpoint `/microsoft/disconnect` retornando JSON amigável em português, atualização dos placeholders de cache (`?v=20261215-2`) e validação com 68 testes passando (incluindo SQLite com `PRAGMA foreign_keys=ON` ativado).
 
+### 13.9 Consistência conversacional, descoberta dinâmica, histórico confiável, datas e assinatura única
+- **Causas raiz corrigidas nos testes reais:**
+  1. `capabilities.select_tools_for_turn` cortava em 24 ferramentas por turno e priorizava domínios grandes inteiros, deixando `contatos_listar`/`contatos_criar` e parte de `agenda_reunioes` fora do turno, enquanto o `SYSTEM_PROMPT` anterior mandava dizer que não havia acesso quando essas ferramentas não estivessem visíveis.
+  2. Não existia mecanismo para carregar ferramentas adicionais durante a conversa (`carregar_ferramentas` + `session.add_tools`), nem ferramenta/contexto factual com o status real da conta Microsoft (`microsoft_status_conexao`).
+  3. `history_for_model` omitia serviço/horário/desfecho estruturado e sofria janela curta de mensagens sem um ledger oficial das ações executadas na conversa (`consultar_historico_acoes` + `conversation_actions_context`).
+  4. `list_contacts` dependia apenas de `$filter=startswith(displayName,...)`, falhando em buscas por sobrenome, empresa ou e-mail.
+  5. Faltavam cálculos determinísticos de dias da semana/datas/fusos no backend (`dates.py`, `calcular_data_horario`, `Calendário de referência` de 14 dias e enriquecimento `dia_semana`/`fuso_horario` nos retornos de agenda).
+  6. Duas assinaturas podiam ficar marcadas simultaneamente como padrão automática na mesma conta Microsoft (`_demote_competing_defaults` e `deduplicate_active_signatures` passam a garantir no máximo 1 assinatura padrão por conta, empresa e tipo de envio, preservando as demais no banco).
+- **Novos estados oficiais no ledger de ações (`engine.py`, `STATUS_LABELS`):** diferencia `preparada`, `aguardando_confirmacao`, `executando`, `executada` (`executada com sucesso`), `confirmada` (`confirmada e executada`), `executada_parcialmente` (ex.: reunião criada no Planner quando o Graph falha), `recusada` (`cancelada pelo funcionário`), `falhou` e `expirada`.
+- **Validação com testes offline e conversa longa real com Claude Haiku 5.5:**
+  - `tests/test_intelligence_consistency.py` + suíte completa offline: **75 passed, 2 skipped** (`PRM_TEST_POSTGRES_URL` e `PRM_RUN_LIVE_HAIKU`), **0 failures**.
+  - `tests/test_intelligence_haiku_live.py` (`PRM_RUN_LIVE_HAIKU=1`, modelo `claude-haiku-5-5`, `fallbacks=False`, Graph simulado para zero envio externo): conversa contínua de **9 turnos reais** (conta Microsoft corporativa, e-mails, contatos por sobrenome/empresa, calendário + `21/12/2026` = `segunda-feira`, importação/confirmação de assinatura, envio/confirmação de e-mail, agendamento/confirmação com Teams, cancelamento/confirmação e resumo final auditando todas as 4 ações confirmadas sem nenhuma contradição) aprovada em **38,14s** com custo estimado total de **US$ 0,02046**.
+
 ---
 
 ## 14. Próximos passos e dependências externas

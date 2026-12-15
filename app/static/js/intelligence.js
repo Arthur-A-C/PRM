@@ -99,7 +99,9 @@
     organizar_documento_fornecedor: "Organizar documento", vincular_tarefa_planner_fornecedor: "Vincular tarefa",
     revisar_par_concorrencia: "Revisar par", iniciar_coleta_scraping: "Iniciar coleta",
     iniciar_lote_datasheets: "Gerar datasheets", adicionar_anotacao_pauta: "Anotação na Pauta",
-    comentar_tarefa_planner: "Comentar no Planner", revisar_card_planner: "Revisar card"};
+    comentar_tarefa_planner: "Comentar no Planner", revisar_card_planner: "Revisar card",
+    microsoft_status_conexao: "Conta Microsoft", consultar_historico_acoes: "Histórico de ações",
+    calcular_data_horario: "Datas e horários", carregar_ferramentas: "Capacidades do PRM"};
   let pendingFiles = [];
   const attachBox = $("[data-intel-attachments]"), fileInput = $("[data-intel-file]");
   function paintFiles() {

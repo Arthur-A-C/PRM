@@ -20,7 +20,7 @@ from app.models import User
 from app.models.intelligence import IntelligenceCalendarLink
 from app.models.meetings import Activity, Meeting
 from app.services import planner_hub
-from app.services.intelligence import microsoft, scheduling
+from app.services.intelligence import dates as intel_dates, microsoft, scheduling
 from app.services.intelligence.tools import ToolContext, ToolError, ZONE, _http, activity_link, supplier_link
 from app.services.meeting_activities import get_meeting
 
@@ -222,11 +222,15 @@ def create_synced_meeting(
         meeting_id = uuid.UUID(created["meeting_id"])
         activity_id = uuid.UUID(created["activity_id"])
 
+        tz_name = intel_dates.user_timezone_name(ctx.db, ctx.user)
         occ_out = {
             "meeting_id": str(meeting_id),
             "activity_id": str(activity_id),
             "titulo": titulo,
             "dia": occ_day.isoformat(),
+            "dia_semana": intel_dates.weekday_pt(occ_day),
+            "data_formatada": intel_dates.format_date_pt(occ_day),
+            "fuso_horario": tz_name,
             "inicio": inicio.strftime("%H:%M"),
             "duracao_minutos": duracao_minutos,
             "participantes": names,
@@ -280,6 +284,7 @@ def create_synced_meeting(
                     sync_status="error",
                     last_error=str(exc)[:500],
                 )
+                occ_out["parcial"] = True
                 occ_out["observacao"] = f"Reunião criada no Planner, mas falhou ao sincronizar com o Outlook: {exc}"
 
         created_occurrences.append(occ_out)
@@ -374,6 +379,9 @@ def update_or_cancel_synced_meeting(
         "acao": acao,
         "titulo": new_title,
         "dia": new_day.isoformat(),
+        "dia_semana": intel_dates.weekday_pt(new_day),
+        "data_formatada": intel_dates.format_date_pt(new_day),
+        "fuso_horario": meeting.timezone or intel_dates.user_timezone_name(ctx.db, ctx.user),
         "inicio": new_time.strftime("%H:%M") if new_time else None,
         "situacao": "cancelada" if acao == "cancelar" else "remarcada",
         "link": f"/planner?view=reunioes&meeting={meeting.id}",
@@ -409,6 +417,7 @@ def update_or_cancel_synced_meeting(
         except (ToolError, microsoft.MicrosoftError) as exc:
             link.sync_status = "error"
             link.last_error = str(exc)[:500]
+            out["parcial"] = True
             out["observacao"] = f"Atualizada no Planner, mas falhou ao atualizar no Outlook: {exc}"
     return out
 

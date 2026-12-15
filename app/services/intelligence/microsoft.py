@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import time as clock
+import unicodedata
 import uuid
 from datetime import date as Day, datetime, time as Time, timedelta, timezone
 from html import unescape
@@ -32,6 +33,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from app.models.intelligence import IntelligenceEmailSignature, IntelligenceExternalAccount
+from app.services.intelligence import dates as intel_dates
 from app.services.intelligence.tools import Args, Tool, ToolError, ZONE
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -256,6 +258,54 @@ def status(db, settings, user):
             "error": account.last_error if account else ""}
 
 
+def connection_summary(db, settings, user) -> dict:
+    """Resumo factual e sem segredos da conexão Microsoft do funcionário autenticado."""
+    st = status(db, settings, user)
+    account = account_for(db, user)
+    granted = {s.lower() for s in st["scopes"]}
+    has = lambda scope: bool(st["connected"]) and (not granted or scope.lower() in granted or any(g.endswith("/" + scope.lower()) for g in granted))
+    is_corp = bool(account and account.account_kind == "corporativa")
+    return {
+        "configurada_no_servidor": st["configured"],
+        "conectada": st["connected"],
+        "funcionario": user.name,
+        "nome_conta": account.account_name if account else None,
+        "email": st["email"],
+        "tipo_conta": st["kind"],
+        "permissoes_concedidas": st["scopes"],
+        "permissoes_pendentes": st["missing_scopes"],
+        "precisa_renovar_autorizacao": st["needs_reauth"],
+        "ultimo_erro": (st["error"] or "")[:240],
+        "integracoes_disponiveis": {
+            "outlook_leitura": has("Mail.Read"),
+            "outlook_envio": has("Mail.Send"),
+            "outlook_assinaturas_inline": has("Mail.Read") and has("Mail.ReadWrite"),
+            "calendario_leitura": has("Calendars.ReadWrite") or has("Calendars.Read"),
+            "calendario_escrita": has("Calendars.ReadWrite"),
+            "contatos_leitura": has("Contacts.ReadWrite") or has("Contacts.Read"),
+            "contatos_escrita": has("Contacts.ReadWrite"),
+            "reunioes_teams": is_corp and has("Calendars.ReadWrite"),
+        },
+    }
+
+
+class MsStatusArgs(Args):
+    pass
+
+
+def status_tool() -> Tool:
+    """Ferramenta sempre disponível para consultar a conta Microsoft real conectada pelo funcionário."""
+    return Tool(
+        "microsoft_status_conexao",
+        "Consulta no backend o status real da conexão Microsoft/Outlook do próprio funcionário (e-mail, nome da conta, "
+        "tipo pessoal/corporativa, permissões concedidas, integrações liberadas e eventual necessidade de renovação). Nunca retorna tokens.",
+        MsStatusArgs,
+        "read",
+        lambda ctx, _args: connection_summary(ctx.db, ctx.settings, ctx.user),
+        "Verificando conta Microsoft conectada",
+    )
+
+
 def access_token(db, settings, user, *, force_refresh: bool = False):
     account = account_for(db, user)
     if account is None:
@@ -354,16 +404,29 @@ def _recipients(emails):
     return [{"emailAddress": {"address": e}} for e in emails]
 
 
-def _when(day: Day, at: Time):
-    return {"dateTime": datetime.combine(day, at).strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "E. South America Standard Time"}
+def _when(day: Day, at: Time, tz_name: str = "America/Sao_Paulo"):
+    return {"dateTime": datetime.combine(day, at).strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": intel_dates.windows_timezone_name(tz_name)}
 
 
 def _event(e):
-    return {"id": e.get("id"), "assunto": e.get("subject"), "inicio": (e.get("start") or {}).get("dateTime"),
-            "fim": (e.get("end") or {}).get("dateTime"), "fuso": (e.get("start") or {}).get("timeZone"),
-            "local": (e.get("location") or {}).get("displayName"), "organizador": _addr(e.get("organizer")),
-            "participantes": [_addr(a) for a in e.get("attendees") or []][:20],
-            "teams": ((e.get("onlineMeeting") or {}).get("joinUrl")) or None, "link": e.get("webLink")}
+    start_raw = (e.get("start") or {}).get("dateTime") or ""
+    end_raw = (e.get("end") or {}).get("dateTime") or ""
+    day_obj = intel_dates.parse_iso_day(start_raw)
+    return {
+        "id": e.get("id"),
+        "assunto": e.get("subject"),
+        "dia": day_obj.isoformat() if day_obj else None,
+        "dia_semana": intel_dates.weekday_pt(day_obj) if day_obj else None,
+        "data_formatada": intel_dates.format_date_pt(day_obj) if day_obj else None,
+        "inicio": start_raw,
+        "fim": end_raw,
+        "fuso": (e.get("start") or {}).get("timeZone"),
+        "local": (e.get("location") or {}).get("displayName"),
+        "organizador": _addr(e.get("organizer")),
+        "participantes": [_addr(a) for a in e.get("attendees") or []][:20],
+        "teams": ((e.get("onlineMeeting") or {}).get("joinUrl")) or None,
+        "link": e.get("webLink"),
+    }
 
 
 GRAPH_ID = re.compile(r"^[A-Za-z0-9_=+\-]{10,400}$")
@@ -863,16 +926,26 @@ class CalendarArgs(Args):
 
 
 def list_events(ctx, args):
-    start = args.de or datetime.now(ZONE).date()
+    tz_name = intel_dates.user_timezone_name(ctx.db, ctx.user)
+    tz = intel_dates.user_zone(ctx.db, ctx.user)
+    start = args.de or datetime.now(tz).date()
     end = args.ate or start + timedelta(days=7)
     if end < start or (end - start).days > 62:
         raise ToolError("Período inválido (máximo de 2 meses).")
     data = graph(ctx, "GET", "/me/calendarView", params={
-        "startDateTime": datetime.combine(start, Time.min, ZONE).isoformat(), "endDateTime": datetime.combine(end + timedelta(days=1), Time.min, ZONE).isoformat(),
+        "startDateTime": datetime.combine(start, Time.min, tz).isoformat(),
+        "endDateTime": datetime.combine(end + timedelta(days=1), Time.min, tz).isoformat(),
         "$top": args.limite, "$orderby": "start/dateTime",
         "$select": "id,subject,start,end,location,organizer,attendees,onlineMeeting,webLink"},
-        headers={"Prefer": 'outlook.timezone="E. South America Standard Time"'})
-    return {"eventos": [_event(e) for e in data.get("value", [])]}
+        headers={"Prefer": f'outlook.timezone="{intel_dates.windows_timezone_name(tz_name)}"'})
+    return {
+        "fuso_horario": tz_name,
+        "periodo_de": start.isoformat(),
+        "periodo_de_dia_semana": intel_dates.weekday_pt(start),
+        "periodo_ate": end.isoformat(),
+        "periodo_ate_dia_semana": intel_dates.weekday_pt(end),
+        "eventos": [_event(e) for e in data.get("value", [])],
+    }
 
 
 class CreateEventArgs(Args):
@@ -894,14 +967,16 @@ def _check_event(args):
 
 def _event_preview(ctx, args):
     _check_event(args)
-    return (f"Criar no seu calendário “{args.assunto}” em {args.dia.strftime('%d/%m/%Y')}, {args.inicio.strftime('%H:%M')}–{args.fim.strftime('%H:%M')}"
+    tz_name = intel_dates.user_timezone_name(ctx.db, ctx.user)
+    return (f"Criar no seu calendário ({tz_name}) “{args.assunto}” em {intel_dates.format_date_pt(args.dia)}, {args.inicio.strftime('%H:%M')}–{args.fim.strftime('%H:%M')}"
             + (f", convidando {', '.join(args.participantes)}" if args.participantes else "")
             + (" (com link do Teams)" if args.teams else "") + (f"\nPauta: {args.descricao}" if args.descricao else ""))
 
 
 def create_event(ctx, args):
     _check_event(args)
-    body = {"subject": args.assunto, "start": _when(args.dia, args.inicio), "end": _when(args.dia, args.fim),
+    tz_name = intel_dates.user_timezone_name(ctx.db, ctx.user)
+    body = {"subject": args.assunto, "start": _when(args.dia, args.inicio, tz_name), "end": _when(args.dia, args.fim, tz_name),
             "body": {"contentType": "Text", "content": args.descricao}, "location": {"displayName": args.local},
             "attendees": [{"emailAddress": {"address": e}, "type": "required"} for e in args.participantes]}
     account = account_for(ctx.db, ctx.user)
@@ -995,9 +1070,11 @@ def _resolve_schedule_emails(ctx, args: AvailabilityArgs) -> list[str]:
 
 def availability(ctx, args):
     schedules = _resolve_schedule_emails(ctx, args)
+    tz_name = intel_dates.user_timezone_name(ctx.db, ctx.user)
+    win_tz = intel_dates.windows_timezone_name(tz_name)
     data = graph(ctx, "POST", "/me/calendar/getSchedule", body={
-        "schedules": schedules, "startTime": _when(args.dia, args.das), "endTime": _when(args.dia, args.ate),
-        "availabilityViewInterval": 15}, headers={"Prefer": 'outlook.timezone="E. South America Standard Time"'})
+        "schedules": schedules, "startTime": _when(args.dia, args.das, tz_name), "endTime": _when(args.dia, args.ate, tz_name),
+        "availabilityViewInterval": 15}, headers={"Prefer": f'outlook.timezone="{win_tz}"'})
     slots = (datetime.combine(args.dia, args.ate) - datetime.combine(args.dia, args.das)).seconds // 900
     busy = [0] * slots
     people = []
@@ -1017,8 +1094,15 @@ def availability(ctx, args):
             label = f"{start.strftime('%H:%M')}–{(start + timedelta(minutes=args.duracao_minutos)).strftime('%H:%M')}"
             if not free or free[-1] != label:
                 free.append(label)
-    return {"dia": args.dia.isoformat(), "participantes": people, "horarios_livres_para_todos": free[:12],
-            "observacao": "Contas pessoais e pessoas fora da organização podem não ter a agenda disponível para consulta."}
+    return {
+        "dia": args.dia.isoformat(),
+        "dia_semana": intel_dates.weekday_pt(args.dia),
+        "data_formatada": intel_dates.format_date_pt(args.dia),
+        "fuso_horario": tz_name,
+        "participantes": people,
+        "horarios_livres_para_todos": free[:12],
+        "observacao": "Contas pessoais e pessoas fora da organização podem não ter a agenda disponível para consulta.",
+    }
 
 
 # ------------------------------------------------------------------------------------------------ contatos
@@ -1028,17 +1112,54 @@ class ContactsArgs(Args):
     limite: int = Field(default=20, ge=1, le=50)
 
 
+def _norm_contact_text(value: str) -> str:
+    raw = unicodedata.normalize("NFKD", value or "")
+    return "".join(ch for ch in raw if not unicodedata.combining(ch)).casefold()
+
+
+def _serialize_contact(c: dict) -> dict:
+    return {
+        "id": c.get("id"),
+        "nome": c.get("displayName"),
+        "empresa": c.get("companyName"),
+        "cargo": c.get("jobTitle"),
+        "emails": [e.get("address") for e in c.get("emailAddresses") or [] if e.get("address")],
+        "telefones": [p for p in [c.get("mobilePhone"), *(c.get("businessPhones") or [])] if p],
+    }
+
+
 def list_contacts(ctx, args):
-    params = {"$top": args.limite, "$select": "id,displayName,emailAddresses,companyName,jobTitle,mobilePhone,businessPhones"}
+    select_fields = "id,displayName,givenName,surname,emailAddresses,companyName,jobTitle,mobilePhone,businessPhones"
+    params = {"$top": args.limite, "$select": select_fields}
     if args.busca:
         term = _odata_str(args.busca)
         if term:
             params["$filter"] = f"startswith(displayName,'{term}')"
     data = graph(ctx, "GET", "/me/contacts", params=params)
-    return {"contatos": [{"id": c.get("id"), "nome": c.get("displayName"), "empresa": c.get("companyName"), "cargo": c.get("jobTitle"),
-                          "emails": [e.get("address") for e in c.get("emailAddresses") or []],
-                          "telefones": [p for p in [c.get("mobilePhone"), *(c.get("businessPhones") or [])] if p]}
-                         for c in data.get("value", [])]}
+    raw_items = list(data.get("value", []) or [])
+    if args.busca and not raw_items:
+        needle = _norm_contact_text(args.busca.strip())
+        if needle:
+            broad = graph(ctx, "GET", "/me/contacts", params={"$top": 100, "$select": select_fields})
+            matched = []
+            for c in broad.get("value", []) or []:
+                emails = " ".join(e.get("address") or "" for e in (c.get("emailAddresses") or []))
+                hay = _norm_contact_text(" ".join(
+                    str(v or "") for v in (
+                        c.get("displayName"),
+                        c.get("givenName"),
+                        c.get("surname"),
+                        c.get("companyName"),
+                        c.get("jobTitle"),
+                        emails,
+                    )
+                ))
+                if needle in hay:
+                    matched.append(c)
+                    if len(matched) >= args.limite:
+                        break
+            raw_items = matched
+    return {"contatos": [_serialize_contact(c) for c in raw_items]}
 
 
 class CreateContactArgs(Args):

@@ -51,6 +51,8 @@ class ProviderSession(Protocol):
 
     def add_tool_results(self, results: list[tuple[str, dict, bool]]) -> None: ...
 
+    def add_tools(self, new_tools: list[ToolSpec]) -> list[str]: ...
+
 
 class Provider(Protocol):
     name: str
@@ -149,6 +151,17 @@ class AnthropicSession:
         self.messages.append({"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": call_id, "content": json.dumps(payload, ensure_ascii=False, default=str),
              **({"is_error": True} if is_error else {})} for call_id, payload, is_error in results]})
+
+    def add_tools(self, new_tools: list[ToolSpec]) -> list[str]:
+        existing = {t["name"] for t in self.tools}
+        added: list[str] = []
+        for t in new_tools or []:
+            if t.name in existing:
+                continue
+            existing.add(t.name)
+            self.tools.append({"name": t.name, "description": t.description, "input_schema": t.schema, "eager_input_streaming": True})
+            added.append(t.name)
+        return added
 
 
 def _native(content):
