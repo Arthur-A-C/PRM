@@ -29,9 +29,10 @@
           <label class="api-choice"><input type="checkbox" data-scope="gallery" checked><span>Fotos da galeria</span></label>
           <label class="api-choice"><input type="checkbox" data-scope="documents" checked><span>Documentos</span></label>
           <label class="api-choice"><input type="checkbox" data-scope="main"><span>Foto principal</span></label>
+          <label class="api-choice"><input type="checkbox" data-scope="video"><span>Vídeo da galeria (.mp4)</span></label>
         </div>
         <small id="api-registration-scope-main-note" hidden>Padrão das imagens: &lt;SKU&gt;_1.ext é a principal (detectada automaticamente); &lt;SKU&gt;_2, _3, … vão para a galeria em ordem numérica. Sem _1, nada é escolhido sozinho: a principal fica para escolha manual no Dry Run do SKU. Se o produto já tiver principal, ela vai para a galeria.</small>
-        <small>Galeria: &lt;SKU&gt;_2.ext em diante, preservando a principal atual e acrescentando só imagens novas (mesmo hash é ignorado). Nomes fora do padrão não são classificados. Documentos: acrescenta ao <code>_wcda_arquivos</code> preservando os atuais.</small>
+        <small>Galeria: &lt;SKU&gt;_2.ext em diante, preservando a principal atual e acrescentando só imagens novas (mesmo hash é ignorado). Nomes fora do padrão não são classificados. Documentos: acrescenta ao <code>_wcda_arquivos</code> preservando os atuais. Vídeo da galeria: 1 arquivo <code>.mp4</code> por pasta SKU (loja Choice, gravado em <code>wc_productdata_options</code>).</small>
         <input type="hidden" name="escopo" id="api-registration-scope-value">
       </fieldset>
       <fieldset class="prm-field is-wide prm-scope" id="api-registration-create">

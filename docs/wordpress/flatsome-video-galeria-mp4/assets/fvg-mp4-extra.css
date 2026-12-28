@@ -1,0 +1,31 @@
+/* Estilos adicionais para vídeos MP4 nativos no plugin flatsome-video-galeria */
+.fvg-provider-mp4 {
+	background: #000;
+	position: relative;
+	width: 100%;
+	overflow: hidden;
+}
+
+.fvg-video,
+.fvg-poster-video {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	background: #000;
+	display: block;
+}
+
+.fvg-poster-video {
+	pointer-events: none;
+}
+
+.fvg-thumb-video {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+	background: #111;
+	pointer-events: none;
+}

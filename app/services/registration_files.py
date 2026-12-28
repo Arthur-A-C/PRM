@@ -10,6 +10,7 @@ from pathlib import Path
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 DOCUMENT_EXTENSIONS = {".pdf", ".zip", ".rar", ".7z", ".step", ".stp", ".dwg", ".dxf"}
+VIDEO_EXTENSIONS = {".mp4"}
 DOCUMENT_ROLES = (
     ("source_datasheet", re.compile(r"datasheet|ficha.t[eé]cnica", re.I)),
     ("drawing_3d", re.compile(r"desenho|(?:^|[_ -])3d(?:$|[_ .-])", re.I)),

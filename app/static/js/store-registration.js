@@ -4,7 +4,7 @@ function registrationErrorMessage(detail, status) {
     [Array.isArray(item?.loc) ? item.loc.filter(x => x !== "body").join(".") : "", item?.msg || registrationErrorMessage(item?.detail, status)].filter(Boolean).join(": ")).join("; ");
   return `HTTP ${status}: o servidor não retornou uma mensagem de erro legível.`;
 }
-const REGISTRATION_SCOPE = [["gallery", "Galeria"], ["documents", "Documentos"], ["main", "Principal"]];
+const REGISTRATION_SCOPE = [["gallery", "Galeria"], ["documents", "Documentos"], ["main", "Principal"], ["video", "Vídeo"]];
 // States the backend accepts for a new Dry Run (also for a scope change or a main choice).
 const REGISTRATION_REPREVIEW = ["error", "awaiting_product", "review", "blocked", "awaiting_main", "nothing"];
 function registrationScopeValue(scope) {
@@ -12,7 +12,8 @@ function registrationScopeValue(scope) {
 }
 function registrationScopeText(scope) {
   if (!scope) return "Escopo anterior (lote sem escolha explícita)";
-  return REGISTRATION_SCOPE.map(([key, label]) => `${scope[key] ? "✓" : "✗"} ${label}`).join(" · ");
+  return REGISTRATION_SCOPE.filter(([key]) => key !== "video" || Object.prototype.hasOwnProperty.call(scope, "video"))
+    .map(([key, label]) => `${scope[key] ? "✓" : "✗"} ${label}`).join(" · ");
 }
 // Official naming <SKU>_1 = main, <SKU>_2.. = gallery (numeric order), as classified by the backend.
 function registrationImageRule(rule, sku) {
@@ -105,7 +106,7 @@ function registrationSelectionCount(items, choices) {
   $("api-registration-scope-all").addEventListener("change",event=>{scopeBoxes.forEach(box=>{box.checked=event.target.checked;});syncScope();});
   scopeBoxes.forEach(box=>box.addEventListener("change",syncScope));syncScope();
   const headers=(json=false)=>({"X-CSRF-Token":document.querySelector('input[name="csrf_token"]')?.value||"",...(json?{"Content-Type":"application/json"}:{})});
-  const actions={upload:"Enviar",add:"Incluir no WCDA",already_linked:"Ignorar: já vinculado (mesmo hash)",conflict:"Conflito: reconciliar",duplicate_in_package:"Ignorar: duplicado no pacote",
+  const actions={upload:"Enviar",add:"Incluir no WCDA",replace:"Substituir vídeo na galeria",already_linked:"Ignorar: já vinculado (mesmo hash)",conflict:"Conflito: reconciliar",duplicate_in_package:"Ignorar: duplicado no pacote",
     promote:"Promover a principal (já vinculada, sem novo upload)",already_main:"Já é a principal"};
   async function responseData(response) {
     const raw=await response.text();if(!raw)return{};
@@ -158,6 +159,10 @@ function registrationSelectionCount(items, choices) {
     if(scope.main)lines.push(`Nova principal: ${main.proposed?main.proposed.name:"não escolhida"}`);
     lines.push(`Galeria: ${scope.gallery?`${Math.max(img.current.length-1,0)} atuais +${img.gallery_added} nova(s)`:"fora do escopo"}`);
     lines.push(`Documentos: ${docs.in_scope?`${docs.existing.length} atuais +${docs.actions.filter(a=>a.action==="add").length} novo(s)`:"fora do escopo"}`);
+    if(d.video){
+      const vsending=d.video.actions.filter(a=>a.action==="upload"||a.action==="replace").length;
+      lines.push(`Vídeo da galeria: ${d.video.in_scope?(vsending?`${vsending} vídeo(s) a enviar`:"nenhum vídeo novo"):"fora do escopo"}`);
+    }
     wrap.append(list(lines),el("p",main.message,main.action==="replace"?"prm-status":"prm-note"));
     if(d.image_rule)wrap.append(el("h4",`Classificação pelo padrão ${d.image_rule.pattern}`),list(registrationImageRule(d.image_rule,item.sku)));
     if(d.nothing_message)wrap.append(el("p",d.nothing_message,"prm-note"));
@@ -197,7 +202,9 @@ function registrationSelectionCount(items, choices) {
     if(item.dry_run?.scope==="create_product")return createRun(item);
     const d=item.dry_run,details=el("details",null,"api-dry-run"),img=d.images,docs=d.documents;
     const sending=img.actions.filter(a=>a.action==="upload").length,adding=docs.actions.filter(a=>a.action==="add").length;
+    const vsending=(d.video?.actions||[]).filter(a=>a.action==="upload"||a.action==="replace").length;
     details.append(el("summary",`Dry Run · Produto ${item.product_id} · SKU ${item.sku} · ${registrationScopeText(d.registration_scope)} · ${sending} imagem(ns) a enviar · ${adding} documento(s) a incluir`+
+      (d.video?` · ${vsending} vídeo(s)`:``)+
       (item.approval?" · Aprovado"+(item.approval.replace_main?" (substituir principal)":""):"")));
     if(d.registration_scope)details.append(scopeSummary(item));
     details.append(el("p","Somente imagens e _wcda_arquivos. Nome, descrições, categorias, atributos, SKU, preço, estoque e status não são enviados.","prm-note"));
@@ -221,6 +228,11 @@ function registrationSelectionCount(items, choices) {
       table(["Label","Arquivo","Tamanho","Ação","URL"],[
         ...docs.existing.map(x=>[x.label||"—",x.filename||"—",x.filesize||"—","Preservar","existente"]),
         ...docs.actions.map(a=>[a.label,a.upload_name,a.wcda_entry?a.wcda_entry.filesize:size(a.bytes),actions[a.action]||a.action,a.action==="add"?"obtida após upload":"—"])]));
+    if(d.video){
+      details.append(el("h4",`Vídeo da galeria (Flatsome) · modo ${d.video.mode==="absent"?"ausente — será criado automaticamente":d.video.mode==="replace"?"substituir":d.video.mode==="set"?"definir":"bloqueado"}`),
+        table(["Arquivo","Tamanho","Ação","Nome de upload","Atual na loja"],
+          d.video.actions.map(a=>[a.name,size(a.bytes),actions[a.action]||a.action,a.upload_name,a.current_url||"—"])));
+    }
     if(d.ignored?.length)details.append(el("h4","Ignorados"),list(d.ignored.map(i=>`${i.name}: ${i.reason}`)));
     if(d.dependencies.length)details.append(el("h4","Dependências"),list(d.dependencies));
     details.append(el("p",`Recuperação: ${d.rollback.strategy} Nenhuma mídia é excluída da biblioteca.`));

@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 
-from app.services.registration_files import classify_files, IMAGE_EXTENSIONS, DOCUMENT_EXTENSIONS, DOCUMENT_ROLES
+from app.services.registration_files import classify_files, IMAGE_EXTENSIONS, DOCUMENT_EXTENSIONS, DOCUMENT_ROLES, VIDEO_EXTENSIONS
 
 LABELS = {"source_datasheet":"Datasheet", "generated_datasheet":"Datasheet", "manual":"Manual",
           "drawing_3d":"Desenho 3D", "certificate":"Certificado"}
@@ -54,11 +54,20 @@ def prepare_files(folder: Path, sku: str, *, company=None, numbered=False):
     known={d["path"] for d in classified["documents"]}
     manifest=(folder/"manifest.json").is_file()
     taken={str(Path(p).resolve()) for p in [*selected,*known]}
-    sources,unsupported_images=[],[]
+    sources,unsupported_images,videos=[],[],[]
     for path in sorted(folder.rglob("*")):
         if not path.is_file() or path.is_symlink(): continue
         if numbered and not manifest and path.suffix.lower() in UNSUPPORTED_IMAGE_EXTENSIONS                 and not any(p.casefold()=="fontes" for p in path.relative_to(folder).parts[:-1]):
             unsupported_images.append({"name":path.name,"bytes":path.stat().st_size})
+            continue
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            if str(path.resolve()) in taken: continue
+            if manifest:
+                raise ValueError("Arquivo não declarado no manifesto PRM: "+path.relative_to(folder).as_posix()+".")
+            if any(p.casefold()=="fontes" for p in path.relative_to(folder).parts[:-1]):
+                sources.append({"name":path.name,"bytes":path.stat().st_size})
+                continue
+            videos.append({"role":"product_video","path":str(path)})
             continue
         if path.suffix.lower() not in IMAGE_EXTENSIONS|DOCUMENT_EXTENSIONS or str(path.resolve()) in taken: continue
         # A validated PRM manifest is authoritative: undeclared assets are rejected, not published.
@@ -102,7 +111,7 @@ def prepare_files(folder: Path, sku: str, *, company=None, numbered=False):
         label = re.sub(r"\s+", " ", re.sub(r"[^\w .()\-]+", " ", label)).strip()[:120] or "Documento"
         seen[label] = seen.get(label, 0) + 1
         downloads.append({**item, "label":label if seen[label] == 1 else f"{label} ({seen[label]})"})
-    return {"main_image":classified["main_image"], "gallery":classified["gallery"], "downloads":downloads,
+    return {"main_image":classified["main_image"], "gallery":classified["gallery"], "downloads":downloads, "videos":videos,
             "main_from_pattern":main_from_pattern and bool(selected), "manifest":manifest,
             "unsupported_images":unsupported_images,
             "excluded":[{"name":Path(d["path"]).name,"role":d["role"]} for d in excluded],
@@ -170,12 +179,66 @@ def wcda_state(product):
             return {"mode": "blocked", "meta_id": None, "entries": [], "reason": str(exc if "lista" in str(exc) else first)}
 
 
+# Flatsome theme metadata used by the Choice store's gallery video plugin (flatsome-video-galeria).
+VIDEO_META_KEY = "wc_productdata_options"
+VIDEO_SUPPORTED_COMPANIES = {"choice"}
+DEFAULT_PRODUCTDATA_OPTION = {
+    "_product_block": "0", "_top_content": "", "_bottom_content": "",
+    "_bubble_new": "", "_bubble_text": "", "_custom_tab_title": "", "_custom_tab": "",
+    "_product_video": "", "_product_video_size": "", "_product_video_placement": "",
+}
+
+
+def product_video_state(product):
+    metadata = product.get("meta_data")
+    if not isinstance(metadata, list) or any(not isinstance(m, dict) for m in metadata):
+        return {"mode": "blocked", "meta_id": None, "current_url": "", "raw_value": None,
+                "reason": "Metadados inválidos; não converter nem sobrescrever."}
+    matches = [m for m in metadata if m.get("key") == VIDEO_META_KEY]
+    if not matches:
+        return {"mode": "absent", "meta_id": None, "current_url": "", "raw_value": None,
+                "reason": "wc_productdata_options ausente — será criado automaticamente."}
+    if len(matches) > 1:
+        return {"mode": "blocked", "meta_id": None, "current_url": "", "raw_value": None,
+                "reason": "Mais de um metadado wc_productdata_options encontrado; revisão manual necessária."}
+    item = matches[0]
+    if type(item.get("id")) is not int or item["id"] <= 0:
+        return {"mode": "blocked", "meta_id": None, "current_url": "", "raw_value": None,
+                "reason": "ID do metadado wc_productdata_options ausente ou inválido."}
+    value = item.get("value")
+    if not isinstance(value, list) or (value and not isinstance(value[0], dict)):
+        return {"mode": "blocked", "meta_id": None, "current_url": "", "raw_value": None,
+                "reason": "Valor de wc_productdata_options incompatível; revisão manual necessária."}
+    current_url = str((value[0].get("_product_video") or "")).strip() if value else ""
+    from copy import deepcopy
+    return {"mode": "replace" if current_url else "set", "meta_id": item["id"], "current_url": current_url,
+            "raw_value": deepcopy(value), "reason": None}
+
+
+def _video_actions(videos, video_state, company):
+    actions = []
+    for item in videos:
+        filename = upload_name(item["name"], item["sha256"], item.get("role", "product_video"))
+        if has_identity(video_state["current_url"], item["sha256"]):
+            action = "already_linked"
+        elif video_state["current_url"]:
+            action = "replace"
+        else:
+            action = "upload"
+        actions.append({"name": item["name"], "role": item.get("role", "product_video"), "bytes": item["bytes"],
+                        "sha256": item["sha256"], "upload_name": filename, "action": action,
+                        "current_url": video_state["current_url"]})
+    return actions
+
+
 def store_limit_check(dry, limit):
     """PRM accepts up to 1 GB per file, the store may accept less: files the store would refuse block the Dry Run.
     Returns warnings for the item (shown with the plan warnings)."""
     from app.services.upload_limits import human
     dry["store_upload_limit"] = limit
-    sending = [a for a in dry["images"]["actions"] if a["action"] == "upload"] +               [a for a in dry["documents"]["actions"] if a["action"] == "add"]
+    sending = ([a for a in dry["images"]["actions"] if a["action"] == "upload"]
+               + [a for a in dry["documents"]["actions"] if a["action"] == "add"]
+               + [a for a in (dry.get("video") or {}).get("actions", []) if a["action"] in {"upload", "replace"}])
     if limit is None:
         return ["A loja não informou pela API o limite de upload (WordPress/PHP). Arquivos grandes podem ser recusados por ela; "
                 "o erro real será mostrado."] if sending else []
@@ -207,8 +270,9 @@ def _document_actions(documents, entries, seen):
     return actions
 
 
-def file_plan(product, images, documents):
+def file_plan(product, images, documents, *, videos=None, company="choice"):
     """Dry Run of files only: what is added, preserved or ignored. No IDs or URLs are invented."""
+    videos = list(videos or [])
     existing = [{"id": i.get("id"), "name": Path(unquote(urlsplit(i.get("src") or "").path)).name}
                 for i in product.get("images", [])]
     names = {e["name"].casefold() for e in existing if e["name"]}
@@ -237,9 +301,23 @@ def file_plan(product, images, documents):
         blockers.append("Documento com mesmo label/arquivo já no WCDA em outra URL; reconciliar antes de incluir.")
     if adding and wcda["mode"] == "blocked":
         blockers.append("_wcda_arquivos incompatível: " + wcda["reason"])
-    if not uploads and not adding and not blockers:
+    video_section = None
+    video_sending = []
+    if videos:
+        vstate = product_video_state(product)
+        vactions = _video_actions(videos, vstate, company)
+        video_sending = [a for a in vactions if a["action"] in {"upload", "replace"}]
+        if company not in VIDEO_SUPPORTED_COMPANIES:
+            blockers.append("Vídeo na galeria via wc_productdata_options homologado apenas para a loja Choice.")
+        if len({v["sha256"] for v in videos}) > 1 or len(videos) > 1:
+            blockers.append("Mais de um vídeo .mp4 encontrado na pasta do SKU; a galeria da Choice aceita apenas 1 vídeo por produto.")
+        if video_sending and vstate["mode"] == "blocked":
+            blockers.append("wc_productdata_options incompatível: " + vstate["reason"])
+        video_section = {"in_scope": True, "mode": vstate["mode"], "meta_id": vstate["meta_id"],
+                         "current_url": vstate["current_url"], "reason": vstate.get("reason"), "actions": vactions}
+    if not uploads and not adding and not video_sending and not blockers:
         blockers.append("Nada a enviar: imagens e documentos já vinculados.")
-    return {
+    plan = {
         "scope": "files_only", "writable_keys": sorted(WRITABLE_KEYS), "protected_fields": PROTECTED_FIELDS,
         "images": {"current": existing, "actions": image_actions, "final_order": current + added,
                    "main_image": {"current": existing[0] if existing else None,
@@ -258,31 +336,38 @@ def file_plan(product, images, documents):
                      "strategy": "PUT restaurando somente images e _wcda_arquivos anteriores, após confirmar que o estado atual é o pós-publicação esperado.",
                      "media_deletion": False},
         "blockers": blockers,
-        "dependencies": (["IDs de mídia e URLs reais só existem após upload autorizado; nenhum valor fictício é usado."] if uploads or adding else []) +
+        "dependencies": (["IDs de mídia e URLs reais só existem após upload autorizado; nenhum valor fictício é usado."] if uploads or adding or video_sending else []) +
                         (["Primeira inclusão em _wcda_arquivos vazio; rollback restaura lista vazia. Reconhecimento do plugin a verificar no frontend."] if adding and wcda["mode"] == "first_inclusion" else []),
     }
+    if video_section is not None:
+        plan["video"] = video_section
+    return plan
 
 
 # --- Explicit registration scope (Cadastro via API) ------------------------------------------
 # Batches created with a scope only touch what the user chose. Batches without one (older batches and
 # the Geração em Lote hand-off) keep the plan above, exactly as it was previewed and approved.
-SCOPE_KEYS = ("gallery", "documents", "main")
-SCOPE_LABELS = {"gallery": "Fotos da galeria", "documents": "Documentos", "main": "Foto principal"}
+BASE_SCOPE_KEYS = ("gallery", "documents", "main")
+SCOPE_KEYS = ("gallery", "documents", "main", "video")
+SCOPE_LABELS = {"gallery": "Fotos da galeria", "documents": "Documentos", "main": "Foto principal", "video": "Vídeo da galeria"}
 
 
 def normalize_scope(value):
-    """{"gallery", "documents", "main"} booleans, at least one true. Also accepts "gallery,documents" or "all"."""
+    """{"gallery", "documents", "main"[, "video"]} booleans, at least one true. Accepts CSV string or "all"."""
     if isinstance(value, str):
         parts = {p.strip().lower() for p in value.split(",") if p.strip()}
-        if parts == {"all"}: parts = set(SCOPE_KEYS)
+        if parts == {"all"}:
+            return {k: True for k in SCOPE_KEYS}
         if not parts <= set(SCOPE_KEYS):
-            raise ValueError("Escopo de cadastro inválido; use Fotos da galeria, Documentos e/ou Foto principal.")
-        value = {k: k in parts for k in SCOPE_KEYS}
-    if not isinstance(value, dict) or set(value) != set(SCOPE_KEYS) or any(type(v) is not bool for v in value.values()):
-        raise ValueError("Escopo de cadastro inválido; use Fotos da galeria, Documentos e/ou Foto principal.")
+            raise ValueError("Escopo de cadastro inválido; use Fotos da galeria, Documentos, Foto principal e/ou Vídeo da galeria.")
+        keys = SCOPE_KEYS if "video" in parts else BASE_SCOPE_KEYS
+        value = {k: k in parts for k in keys}
+    if not isinstance(value, dict) or frozenset(value) not in {frozenset(BASE_SCOPE_KEYS), frozenset(SCOPE_KEYS)} or any(type(v) is not bool for v in value.values()):
+        raise ValueError("Escopo de cadastro inválido; use Fotos da galeria, Documentos, Foto principal e/ou Vídeo da galeria.")
     if not any(value.values()):
-        raise ValueError("Escolha o que deseja cadastrar: Fotos da galeria, Documentos e/ou Foto principal.")
-    return {k: value[k] for k in SCOPE_KEYS}
+        raise ValueError("Escolha o que deseja cadastrar: Fotos da galeria, Documentos, Foto principal e/ou Vídeo da galeria.")
+    keys = SCOPE_KEYS if "video" in value else BASE_SCOPE_KEYS
+    return {k: value[k] for k in keys}
 
 
 def main_options(candidates, main_from_pattern):
@@ -368,8 +453,9 @@ def rule_images(rule, scope, main_choice, sku):
     return images, ignored
 
 
-def scoped_file_plan(product, images, documents, scope, main_choice, options, rule=None):
+def scoped_file_plan(product, images, documents, scope, main_choice, options, rule=None, *, videos=None, company="choice"):
     """Dry Run limited to the chosen scope. Main changes only to <SKU>_1 or to the file explicitly chosen for this SKU."""
+    videos = list(videos or [])
     existing = [{"id": i.get("id"), "name": Path(unquote(urlsplit(i.get("src") or "").path)).name}
                 for i in product.get("images", [])]
     names = {e["name"].casefold() for e in existing if e["name"]}
@@ -450,13 +536,28 @@ def scoped_file_plan(product, images, documents, scope, main_choice, options, ru
         blockers.append("Documento com mesmo label/arquivo já no WCDA em outra URL; reconciliar antes de incluir.")
     if adding and wcda["mode"] == "blocked":
         blockers.append("_wcda_arquivos incompatível: " + wcda["reason"])
+    video_section = None
+    video_sending = []
+    if scope.get("video") or videos:
+        vstate = product_video_state(product)
+        vactions = _video_actions(videos, vstate, company)
+        video_sending = [a for a in vactions if a["action"] in {"upload", "replace"}]
+        if videos and company not in VIDEO_SUPPORTED_COMPANIES:
+            blockers.append("Vídeo na galeria via wc_productdata_options homologado apenas para a loja Choice.")
+        if len({v["sha256"] for v in videos}) > 1 or len(videos) > 1:
+            blockers.append("Mais de um vídeo .mp4 encontrado na pasta do SKU; a galeria da Choice aceita apenas 1 vídeo por produto.")
+        if video_sending and vstate["mode"] == "blocked":
+            blockers.append("wc_productdata_options incompatível: " + vstate["reason"])
+        video_section = {"in_scope": bool(scope.get("video")), "mode": vstate["mode"], "meta_id": vstate["meta_id"],
+                         "current_url": vstate["current_url"], "reason": vstate.get("reason"), "actions": vactions}
     uploads = [a for a in image_actions if a["action"] == "upload"]
-    changes = bool(uploads or adding or main["action"] in {"replace", "set"})
+    changes = bool(uploads or adding or video_sending or main["action"] in {"replace", "set"})
     empty = [m for k, m in (("gallery", "Galeria: nenhuma imagem nova encontrada."),
                             ("documents", "Nenhum documento novo encontrado para o escopo selecionado."),
-                            ("main", "Principal sem alteração.")) if scope[k]]
+                            ("main", "Principal sem alteração."),
+                            ("video", "Vídeo da galeria: nenhum vídeo .mp4 novo encontrado.")) if scope.get(k)]
     nothing = not changes and not blockers
-    return {
+    plan = {
         "scope": "files_only", "writable_keys": sorted(WRITABLE_KEYS), "protected_fields": PROTECTED_FIELDS,
         "registration_scope": {**scope, "main_choice": main_choice or None},
         "main_options": options, "main_choice_required": choice_required,
@@ -474,9 +575,12 @@ def scoped_file_plan(product, images, documents, scope, main_choice, options, ru
                      "strategy": "PUT restaurando somente images e _wcda_arquivos anteriores, após confirmar que o estado atual é o pós-publicação esperado.",
                      "media_deletion": False},
         "blockers": blockers,
-        "dependencies": (["IDs de mídia e URLs reais só existem após upload autorizado; nenhum valor fictício é usado."] if uploads or adding else []) +
+        "dependencies": (["IDs de mídia e URLs reais só existem após upload autorizado; nenhum valor fictício é usado."] if uploads or adding or video_sending else []) +
                         (["Primeira inclusão em _wcda_arquivos vazio; rollback restaura lista vazia. Reconhecimento do plugin a verificar no frontend."] if adding and wcda["mode"] == "first_inclusion" else []),
     }
+    if video_section is not None:
+        plan["video"] = video_section
+    return plan
 
 
 def check_scope(plan):
@@ -488,15 +592,20 @@ def check_scope(plan):
     inputs = plan.get("input") or {}
     invalid = ValueError("Escopo do cadastro inconsistente com o Dry Run; refaça a prévia. Nada enviado.")
     try:
-        normalized = normalize_scope({k: scope.get(k) for k in SCOPE_KEYS})
+        normalized = normalize_scope({k: scope[k] for k in scope if k != "main_choice"})
     except ValueError:
         raise invalid from None
-    if (set(scope) != {*SCOPE_KEYS, "main_choice"} or normalized != inputs.get("scope")
+    if (set(scope) != {*normalized.keys(), "main_choice"} or normalized != inputs.get("scope")
             or scope["main_choice"] != (inputs.get("main_choice") or None)):
         raise invalid
     roles = [i["role"] for i in plan["images"]]
     mains = [i for i in plan["images"] if i["role"] == "main_image"]
+    plan_videos = plan.get("videos") or []
     if (not scope["gallery"] and "gallery" in roles) or (not scope["documents"] and plan["downloads"]) or len(mains) > 1:
+        raise invalid
+    if not normalized.get("video") and plan_videos:
+        raise invalid
+    if len(plan_videos) > 1:
         raise invalid
     rule = dry.get("image_rule")
     if rule is not None:

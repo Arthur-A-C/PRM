@@ -101,3 +101,9 @@ test('Large-batch filters and recovery selections', () => {
     'Bloqueado por alteração real: Quantidade em estoque');
   assert.equal(context.registrationFailureText({}), '');
 });
+
+test('Video scope is optional and backwards-compatible in scope value and label', () => {
+  assert.equal(context.registrationScopeValue({gallery: false, documents: false, main: false, video: true}), 'video');
+  assert.equal(context.registrationScopeValue({gallery: true, documents: true, main: false, video: true}), 'gallery,documents,video');
+  assert.equal(context.registrationScopeText({gallery: false, documents: false, main: false, video: true}), '✗ Galeria · ✗ Documentos · ✗ Principal · ✓ Vídeo');
+});

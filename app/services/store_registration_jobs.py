@@ -129,7 +129,7 @@ def extract_files(raw, target, *, identification="csv", archive_name="", root=""
             if info.file_size/max(1,info.compress_size)>200:
                 raise ValueError("Arquivo excessivo ou compressão suspeita.")
             suffix=Path(name).suffix.lower()
-            if suffix not in {".png",".jpg",".jpeg",".webp",".pdf",".zip",".step",".stp",".dwg",".dxf",".rar",".7z",".svg",".gif",".json",".csv",".txt",".html",".htm"}:
+            if suffix not in {".png",".jpg",".jpeg",".webp",".pdf",".zip",".step",".stp",".dwg",".dxf",".rar",".7z",".svg",".gif",".json",".csv",".txt",".html",".htm",".mp4"}:
                 raise ValueError("Extensão não permitida.")
             if suffix==".json" and Path(name).name not in {"manifest.json","datasheet_dados.json","analysis.json","product.json"}:
                 raise ValueError("JSON não reconhecido; envie apenas dados/manifesto do produto.")
@@ -312,6 +312,8 @@ class Jobs:
                 items.append({"sku":row["sku"],"state":row["state"],"error":row["error"],
                     "files":[{"name":i["name"],"bytes":i["bytes"],"role":i.get("role","image"),"label":i.get("label","")}
                              for i in plan.get("images",[])+plan.get("downloads",[])]+
+                            [{"name":v["name"],"bytes":v["bytes"],"role":v.get("role","product_video"),"label":"Vídeo da galeria"}
+                             for v in plan.get("videos",[])]+
                             [{"name":i["name"],"bytes":i["bytes"],"role":"source","label":"fonte (não publicada)"} for i in plan.get("sources",[])]+
                             [{"name":i["name"],"bytes":i["bytes"],"role":i["role"],"label":"fora do escopo"} for i in plan.get("out_of_scope",[])],
                     "scope":plan.get("input",{}).get("scope"),"main_choice":plan.get("input",{}).get("main_choice"),
@@ -734,7 +736,7 @@ def unchanged_files(jobs, job, plan):
     changed=ValueError("Arquivos do SKU renomeados, removidos ou adicionados após o Dry Run aprovado; refaça a prévia. Nada enviado.")
     folder=find_product_folder(jobs.root/job["batch"],job["sku"])
     if not folder or folder_inventory(folder)!=plan["dry_run"]["files_inventory_sha256"]: raise changed
-    for item in plan["images"]+plan["downloads"]:
+    for item in plan["images"]+plan["downloads"]+plan.get("videos",[]):
         try:
             if file_info(item["path"],jobs.policy.max_file_mib)["sha256"]!=item["sha256"]: raise changed
         except ValueError:
@@ -769,7 +771,8 @@ def _process(jobs, job, settings, transport, session_factory):
             # Formats not homologated for upload (e.g. .step/.dwg/.rar) are reported and ignored, never sent.
             unsupported=[d for d in files["downloads"] if Path(d["path"]).suffix.lower() not in MIMES]
             documents=[{**d,**file_info(d["path"],jobs.policy.max_file_mib)} for d in files["downloads"] if d not in unsupported]
-            if not images and not documents: raise ValueError("Nenhum arquivo reconhecido.")
+            videos=[{**v,**file_info(v["path"],jobs.policy.max_file_mib)} for v in files.get("videos",[])]
+            if not images and not documents and not videos: raise ValueError("Nenhum arquivo reconhecido.")
             # The scope and the chosen main survive every new Dry Run of this item.
             kept={k:inputs[k] for k in ("identification","scope","main_choice","create") if inputs.get(k) is not None}
             scope=inputs.get("scope")
@@ -794,6 +797,9 @@ def _process(jobs, job, settings, transport, session_factory):
                 if not scope["documents"]:
                     out_of_scope+=[{"name":d["name"],"bytes":d["bytes"],"role":d["role"]} for d in documents]
                     documents=[]
+                if not scope.get("video"):
+                    out_of_scope+=[{"name":v["name"],"bytes":v["bytes"],"role":"product_video"} for v in videos]
+                    videos=[]
             woo=WooClient(credentials_for(job["company"],settings),transport=transport,timeout=jobs.resilience.read_timeout,
                           connect_timeout=jobs.resilience.connect_timeout,retry=jobs.resilience.policy())
             product=woo.find_by_sku(job["sku"])
@@ -823,8 +829,8 @@ def _process(jobs, job, settings, transport, session_factory):
             snapshot=json.dumps({"company":job['company'],"origin":job['origin'],"sku":job['sku'],"product":product},ensure_ascii=False)
             with (backup/(job['token']+'.json')).open('x',encoding='utf-8') as handle: handle.write(snapshot)
             dry={"dry_run":True,"writes_allowed":False,"product_id":product["id"],"sku":job["sku"],
-                 **(file_plan(product,images,documents) if scope is None else
-                    scoped_file_plan(product,images,documents,scope,inputs.get("main_choice"),options,rule)),
+                 **(file_plan(product,images,documents,videos=videos,company=job["company"]) if scope is None else
+                    scoped_file_plan(product,images,documents,scope,inputs.get("main_choice"),options,rule,videos=videos,company=job["company"])),
                  "backup_sha256":hashlib.sha256(snapshot.encode('utf-8')).hexdigest(),
                  "ignored":[{"name":Path(d["path"]).name,"label":d["label"],"reason":"Formato não suportado para upload."} for d in unsupported]+
                            [{"name":d["name"],"label":"Datasheet do fornecedor","reason":"Datasheet original do fornecedor não é publicado; somente o datasheet gerado pelo PRM."}
@@ -836,9 +842,11 @@ def _process(jobs, job, settings, transport, session_factory):
             limit_warnings=store_limit_check(dry,woo.upload_limit())
             dry["write_gate"]="Revise e aprove o Dry Run; gestores e desenvolvedores podem confirmar o envio."
             current_documents=interpret_documents(product)
+            has_video=bool(videos)
             plan={"input":kept if scope is not None else {k:v for k,v in kept.items() if k in ("identification","create")},
-                  "product_id":product["id"],"snapshot_hash":snapshot_hash(product),"protected_hash":_protected_hash(product),
-                  "images":images,"downloads":documents,"sources":files.get("sources",[]),"out_of_scope":out_of_scope,
+                  "product_id":product["id"],"snapshot_hash":snapshot_hash(product,include_video=has_video),
+                  "protected_hash":_protected_hash(product,exclude_video_meta=has_video),
+                  "images":images,"downloads":documents,"videos":videos,"sources":files.get("sources",[]),"out_of_scope":out_of_scope,
                   "existing_images":len(product.get("images",[])),
                   "existing_documents":len(current_documents["documents"]),
                   "dry_run":dry,"snapshot_ref":job["token"],

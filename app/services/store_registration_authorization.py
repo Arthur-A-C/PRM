@@ -13,10 +13,11 @@ def digest(value):
 
 
 def binding(record, sku, plan):
+    file_keys = ("images", "downloads", "videos") if plan.get("videos") else ("images", "downloads")
     bound = {"version": VERSION, "org": record["org"], "company": record["company"], "origin": record["origin"],
              "sku": sku, "product_id": plan["product_id"], "snapshot_hash": plan["snapshot_hash"],
              "protected_hash": plan.get("protected_hash"),
-             "files_sha256": digest({k: plan[k] for k in ("images", "downloads")})}
+             "files_sha256": digest({k: plan[k] for k in file_keys})}
     if plan.get("create"):
         # Produto novo: o que será criado (payload) já está no Dry Run assinado; a intenção de criar também é selada.
         bound["create"] = True
