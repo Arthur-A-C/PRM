@@ -44,7 +44,7 @@ def read_json(client, path, params=None):
 
 def _read_json_once(client, path, params=None):
     # product/<id> is the WordPress REST view of a product (featured_media), read-only like the rest.
-    if not re.fullmatch(r"(?:products(?:/\d+|/categories|/attributes)?|product/\d+|users/me|media(?:/\d+)?|system_status|)", path):
+    if not re.fullmatch(r"(?:products(?:/\d+|/categories|/attributes|/tags)?|product/\d+|users/me|media(?:/\d+)?|system_status|)", path):
         raise ValueError("Endpoint de leitura não permitido.")
     started = time.monotonic()
     try:

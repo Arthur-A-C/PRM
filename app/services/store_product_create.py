@@ -51,6 +51,11 @@ FIELDS = {
     "marca": "brand", "fabricante": "brand", "brand": "brand",
     "preco": "price", "preco regular": "price", "price": "price",
     "preco promocional": "sale_price",
+    "ean": "ean", "gtin": "ean", "gtin/ean": "ean",
+    "tags": "tags", "tag": "tags",
+    "ocultar preco": "hide_price", "esconder preco": "hide_price",
+    "seo titulo": "seo_title", "titulo seo": "seo_title",
+    "seo descricao": "seo_description", "descricao seo": "seo_description",
 }
 
 
@@ -89,7 +94,7 @@ def parse_price(value: str) -> str:
 def parse_sheet(text: str):
     """Linhas "Chave: valor"; linha sem chave continua o valor anterior (descrição curta em várias linhas).
     Devolve (campos, avisos)."""
-    fields = {"categories": [], "attributes": []}
+    fields = {"categories": [], "attributes": [], "tags": []}
     warnings, last = [], None
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -113,6 +118,14 @@ def parse_sheet(text: str):
             target = FIELDS[key]
             if target == "categories":
                 fields["categories"] += [c.strip() for c in re.split(r"[;\n]", value) if c.strip()]
+                last = None
+            elif target == "tags":
+                seen_tags = {fold(t) for t in fields["tags"]}
+                for tag in (t.strip() for t in re.split(r"[|;,\n]", value) if t.strip()):
+                    key_tag = fold(tag)
+                    if key_tag not in seen_tags:
+                        seen_tags.add(key_tag)
+                        fields["tags"].append(tag)
                 last = None
             elif target in fields and target not in {"short", "description"}:
                 warnings.append(f"produto.txt linha {number}: '{match[1].strip()}' repetido; vale o primeiro.")
@@ -260,11 +273,35 @@ def read_product(folder: Path):
     if len(attributes) > MAX_ATTRIBUTES:
         blockers.append(f"Mais de {MAX_ATTRIBUTES} atributos.")
     # Título, marca e atributos são texto puro na loja (temas os exibem sem escapar): HTML aqui é recusado.
-    texts = [name, brand] + [a["name"] for a in attributes] + [v for a in attributes for v in a["values"]]
+    ean = " ".join((fields.get("ean") or "").split())
+    if len(ean) > 64:
+        blockers.append("EAN/GTIN acima de 64 caracteres.")
+    tags = []
+    seen_tags = set()
+    for tag in fields.get("tags") or []:
+        clean_tag = " ".join(tag.split())
+        if not clean_tag:
+            continue
+        if len(clean_tag) > 120:
+            blockers.append(f"Tag acima de 120 caracteres: {clean_tag[:40]}.")
+            continue
+        ktag = fold(clean_tag)
+        if ktag not in seen_tags:
+            seen_tags.add(ktag)
+            tags.append(clean_tag)
+    hide_price = fold(fields.get("hide_price") or "") in {"yes", "sim", "true", "1"}
+    seo_title = " ".join((fields.get("seo_title") or "").split())
+    if len(seo_title) > 200:
+        blockers.append("SEO título acima de 200 caracteres.")
+    seo_description = " ".join((fields.get("seo_description") or "").split())
+    if len(seo_description) > 500:
+        blockers.append("SEO descrição acima de 500 caracteres.")
+    texts = [name, brand, ean] + tags + [a["name"] for a in attributes] + [v for a in attributes for v in a["values"]]
     if any(re.search(r"[<>]", t or "") for t in texts):
-        blockers.append("Título, marca e atributos não podem conter < ou > (HTML só no descricao.html).")
+        blockers.append("Título, marca, EAN, tags e atributos não podem conter < ou > (HTML só no descricao.html).")
     data = {"name": name, "categories": fields["categories"], "short_description": short, "description": description,
             "brand": brand, "attributes": attributes, "regular_price": prices["price"], "sale_price": prices["sale_price"],
+            "ean": ean, "tags": tags, "hide_price": hide_price, "seo_title": seo_title, "seo_description": seo_description,
             "sources": [sheet.name] + ([page.name] if page else [])}
     return data, blockers, warnings
 
@@ -336,6 +373,17 @@ def creation_plan(woo, folder: Path, sku: str, company: str, max_mib: int):
             payload["regular_price"] = product["regular_price"]
         if product["sale_price"]:
             payload["sale_price"] = product["sale_price"]
+        if product.get("ean"):
+            payload["global_unique_id"] = product["ean"]
+        extra_meta = []
+        if product.get("hide_price"):
+            extra_meta.append({"key": "_hide_product_price", "value": "yes"})
+        if product.get("seo_title"):
+            extra_meta.append({"key": "_yoast_wpseo_title", "value": product["seo_title"]})
+        if product.get("seo_description"):
+            extra_meta.append({"key": "_yoast_wpseo_metadesc", "value": product["seo_description"]})
+        if extra_meta:
+            payload["meta_data"] = extra_meta
         try:
             ids = woo.resolve_category_ids(product["categories"], woo.categories()) if product["categories"] else []
             payload["categories"] = [{"id": i} for i in ids]
@@ -356,11 +404,17 @@ def creation_plan(woo, folder: Path, sku: str, company: str, max_mib: int):
         "product": {"name": (product or {}).get("name", ""), "status": STATUS, "categories": category_names,
                     "brand": (product or {}).get("brand", ""), "regular_price": (product or {}).get("regular_price", ""),
                     "sale_price": (product or {}).get("sale_price", ""),
+                    "ean": (product or {}).get("ean", ""),
+                    "tags": list((product or {}).get("tags") or []),
+                    "hide_price": bool((product or {}).get("hide_price")),
+                    "seo_title": (product or {}).get("seo_title", ""),
+                    "seo_description": (product or {}).get("seo_description", ""),
                     "attributes": [{"name": a["name"], "values": a["values"]} for a in (product or {}).get("attributes", [])],
                     "short_description_text": plain_text((product or {}).get("short_description", ""), 1000),
                     "description_text": plain_text((product or {}).get("description", ""), 600),
                     "description_chars": len((product or {}).get("description", "")),
                     "sources": (product or {}).get("sources", [])},
+        **({"tag_names": list(product["tags"])} if product and product.get("tags") else {}),
         "ignored": ignored,
         "files_inventory_sha256": folder_inventory(folder),
         "rollback": {"strategy": "Mover o produto criado para a lixeira da loja (recuperável por lá), só se ele não "
@@ -410,11 +464,54 @@ class ProductCreator(StagingPublisher):
             raise ValueError("Permissões insuficientes para cadastrar produto: " + ", ".join(missing) + ". Nada enviado.")
         return {"user_id": me.get("id"), "capabilities": list(capabilities)}
 
+    def _resolve_or_create_tags(self, names: list[str]) -> list[dict]:
+        resolved = []
+        seen_ids = set()
+        for raw_name in names:
+            name = " ".join((raw_name or "").split())
+            if not name:
+                continue
+            existing = self.woo.find_tag(name)
+            if existing and type(existing.get("id")) is int and existing["id"] > 0:
+                tag_id = int(existing["id"])
+            else:
+                store_write_gate.require("publish")
+                resp = self.woo.client.post("products/tags", json={"name": name})
+                tag_id = None
+                if resp.status_code == 201:
+                    body = resp.json()
+                    if isinstance(body, dict) and type(body.get("id")) is int and body["id"] > 0:
+                        tag_id = int(body["id"])
+                elif resp.status_code == 400:
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = {}
+                    if isinstance(body, dict) and body.get("code") == "term_exists":
+                        res_id = (body.get("data") or {}).get("resource_id")
+                        if type(res_id) is int and res_id > 0:
+                            tag_id = int(res_id)
+                if tag_id is None:
+                    found_again = self.woo.find_tag(name)
+                    if found_again and type(found_again.get("id")) is int and found_again["id"] > 0:
+                        tag_id = int(found_again["id"])
+                if tag_id is None:
+                    raise ValueError(f"Não foi possível criar/localizar a tag '{name}' (HTTP {resp.status_code}).")
+            if tag_id not in seen_ids:
+                seen_ids.add(tag_id)
+                resolved.append({"id": tag_id})
+        return resolved
+
     def _finish(self, key, product, expected, uploaded, audit):
         code = expected.get("code")          # descrição com <script>/<style>: criada como rascunho e conferida antes
+        hide_ok = (not expected.get("hide_price")) or any(
+            m.get("key") == "_hide_product_price" and m.get("value") == "yes"
+            for m in (product.get("meta_data") or [])
+        )
         if (product.get("sku") != self.sku or [i.get("id") for i in product.get("images", [])] != expected["images"]
                 or product.get("status") not in ({STATUS, "draft"} if code else {STATUS})
-                or [m.get("value") for m in product.get("meta_data", []) if m.get("key") == WCDA_KEY] != expected["wcda"]):
+                or [m.get("value") for m in product.get("meta_data", []) if m.get("key") == WCDA_KEY] != expected["wcda"]
+                or not hide_ok):
             raise ValueError("Produto criado, mas a releitura não confere com o Dry Run; reconciliar na loja antes de repetir.")
         rollback = {"product_id": product["id"], "strategy": "trash", "media_uploaded": [m["id"] for m in uploaded.values()],
                     "media_deletion": False}
@@ -482,9 +579,16 @@ class ProductCreator(StagingPublisher):
         payload["images"] = [{"id": i} for i in order]
         wcda = [known_media_document(d["label"], Path(unquote(urlsplit(uploaded[d["sha256"]]["source_url"]).path)).name,
                                      format_filesize(d["bytes"]), uploaded[d["sha256"]]) for d in documents]
+        meta_entries = list(payload.get("meta_data") or [])
         if wcda:
-            payload["meta_data"] = [{"key": WCDA_KEY, "value": wcda}]
+            meta_entries.append({"key": WCDA_KEY, "value": wcda})
+        if meta_entries:
+            payload["meta_data"] = meta_entries
+        if dry.get("tag_names"):
+            payload["tags"] = self._resolve_or_create_tags(dry["tag_names"])
         expected = {"images": order, "wcda": [wcda] if wcda else []}
+        if any(m.get("key") == "_hide_product_price" and m.get("value") == "yes" for m in meta_entries):
+            expected["hide_price"] = True
         code = code_counts(payload.get("description"))
         if any(code.values()):
             # Com <script>/<style>: nasce rascunho; só é publicado se a releitura mostrar o código intacto.

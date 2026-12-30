@@ -83,6 +83,13 @@ class WooClient:
     def attributes(self) -> list[dict]:
         return self._get("products/attributes", per_page=100)
 
+    def find_tag(self, name: str) -> dict | None:
+        rows = self._get("products/tags", search=name, per_page=100)
+        if not isinstance(rows, list):
+            raise ValueError("Resposta de tags inválida.")
+        target = fold(name)
+        return next((item for item in rows if isinstance(item, dict) and fold(item.get("name", "")) == target), None)
+
     def resolve_category_ids(self, paths: list[str], categories: list[dict]) -> list[int]:
         by_parent: dict[tuple[int, str], list[int]] = {}
         for category in categories:

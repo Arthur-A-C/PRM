@@ -184,6 +184,10 @@ function registrationSelectionCount(items, choices) {
     details.append(el("h4","Dados do produto"),table(["Campo","Valor"],[
       ["Título",p.name||"—"],["Status","Publicado"],["Categorias",(p.categories||[]).join(" ; ")||"—"],["Marca",p.brand||"—"],
       ["Preço",money(p.regular_price)],["Preço promocional",money(p.sale_price)],
+      ...(p.ean?[["EAN/GTIN",p.ean]]:[]),
+      ...(p.tags?.length?[["Tags",p.tags.join(", ")]]:[]),
+      ...(p.hide_price?[["Ocultar preço","Sim"]]:[]),
+      ...(p.seo_title||p.seo_description?[["SEO",[p.seo_title,p.seo_description].filter(Boolean).join(" — ")]]:[]),
       ["Atributos",(p.attributes||[]).map(a=>`${a.name}: ${a.values.join(" | ")}`).join(" · ")||"—"],
       ["Descrição curta",p.short_description_text||"—"],
       ["Descrição completa",p.description_chars?`${p.description_text} (${p.description_chars} caracteres de HTML)`:"—"],

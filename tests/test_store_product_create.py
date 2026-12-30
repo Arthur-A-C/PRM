@@ -273,3 +273,69 @@ def test_store_that_strips_the_animation_keeps_the_product_as_draft(jobs, settin
     jobs.request_rollback(identifier, "org", "owner", [SKU], confirmed=True)
     drain(jobs, settings, store)
     assert store.product["status"] == "trash"
+
+
+def test_new_product_supports_ean_tags_hide_price_and_seo(jobs, settings):
+    class TagStore(Store):
+        def __init__(self):
+            super().__init__()
+            self.tags = [{"id": 11, "name": "choice"}]
+            self.tag_posts = []
+
+        def handle(self, request):
+            path, method = request.url.path, request.method
+            if path.endswith("/products/tags"):
+                self.methods.append((method, path))
+                if method == "GET":
+                    q = (request.url.params.get("search") or "").strip().lower()
+                    return httpx.Response(200, json=[t for t in self.tags if q in t["name"].lower()])
+                body = json.loads(request.content)
+                self.tag_posts.append(body["name"])
+                if body["name"].lower() == "dup":
+                    return httpx.Response(400, json={"code": "term_exists", "data": {"resource_id": 22}})
+                new_id = 30 + len(self.tags)
+                tag = {"id": new_id, "name": body["name"]}
+                self.tags.append(tag)
+                return httpx.Response(201, json=tag)
+            return super().handle(request)
+
+    rich_sheet = """Título: Decapador Teste 10270
+Categoria: Fontes > Fontes Chaveadas
+Descrição curta: Decapador manual.
+EAN: 4011391102705
+Tags: choice | jokari | dup
+Ocultar preço: yes
+SEO título: Decapador Teste | Choice
+SEO descrição: Descrição SEO completa do produto.
+Atributo Tensão: 24 V
+"""
+    store = TagStore()
+    identifier, item = preview(jobs, settings, store, package(sheet=rich_sheet))
+    assert item["state"] == "review", item["error"]
+    assert not store.tag_posts  # Dry Run must never create tags
+    p_preview = item["dry_run"]["product"]
+    assert p_preview["ean"] == "4011391102705"
+    assert p_preview["tags"] == ["choice", "jokari", "dup"]
+    assert p_preview["hide_price"] is True
+    assert p_preview["seo_title"] == "Decapador Teste | Choice"
+    assert p_preview["seo_description"] == "Descrição SEO completa do produto."
+
+    jobs.approve(identifier, "org", "owner")
+    jobs.confirm(identifier, "org", "owner", settings, confirmed=True)
+    drain(jobs, settings, store)
+    done = jobs.detail(identifier, "org", "owner")["items"][0]
+    assert done["state"] == "done", done["error"]
+    assert len(store.created) == 1
+    sent = store.created[0]
+    assert sent["global_unique_id"] == "4011391102705"
+    assert {t["id"] for t in sent["tags"]} == {11, 22, 31}
+    assert store.tag_posts == ["jokari", "dup"]
+    metas = {m["key"]: m["value"] for m in sent["meta_data"]}
+    assert metas["_hide_product_price"] == "yes"
+    assert metas["_yoast_wpseo_title"] == "Decapador Teste | Choice"
+    assert metas["_yoast_wpseo_metadesc"] == "Descrição SEO completa do produto."
+    assert "_wcda_arquivos" in metas and len(metas["_wcda_arquivos"]) == 1
+    # Rollback still works cleanly
+    jobs.request_rollback(identifier, "org", "owner", [SKU], confirmed=True)
+    drain(jobs, settings, store)
+    assert jobs.detail(identifier, "org", "owner")["items"][0]["state"] == "rolled_back"
